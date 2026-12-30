@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
@@ -12,11 +12,13 @@ import { realFsOps } from '../fs-ops.js';
 import { openDatabase } from '../store/db.js';
 import { Redactor } from '../store/redact.js';
 import { applyReleaseProofs, ReviewedReleaseJob } from './reviewed.js';
+import { openCheckout } from './reviewed-checkout.js';
 import type { ReleaseExec } from './reviewed-checkout.js';
 import { createManta } from './reviewed-manta.js';
 import { runAsCoord } from './run-as.js';
 
 const USER = { uid: process.getuid?.() ?? 0, gid: process.getgid?.() ?? 0 };
+const UPLOAD_USER = { ...USER };
 const TOKEN = 'minted-deploy-credential-value';
 const RETRY_MS = 60 * 60 * 1000;
 
@@ -49,7 +51,7 @@ function repository(root: string, name: string): string {
 interface Command {
   args: readonly string[];
   env: Record<string, string>;
-  uid: number | undefined;
+  as: 'build' | 'upload' | 'other';
 }
 
 interface Setup {
@@ -61,6 +63,7 @@ interface Setup {
   health?: string;
   include?: string[];
   outside?: string;
+  build?: (repo: string) => void;
 }
 
 function reply(findings: unknown[]): string {
@@ -94,14 +97,17 @@ function setup(context: TestContext, options: Setup = {}) {
   const commands: Command[] = [];
   const exec: ReleaseExec = async (command, user, signal) => {
     if (['git', 'chgrp', 'chmod', 'chown'].includes(command.args[0] ?? '')) return runAsCoord(command, user, signal);
-    commands.push({ args: command.args, env: command.env, uid: user?.uid });
-    if (command.args[0] !== 'python3') return { code: 0, output: '' };
+    commands.push({ args: command.args, env: command.env, as: user === USER ? 'build' : user === UPLOAD_USER ? 'upload' : 'other' });
+    if (command.args[0] !== 'python3') {
+      if (command.args[0] === 'npm' && command.args[1] === 'run') options.build?.(command.cwd);
+      return { code: 0, output: '' };
+    }
     assert.equal(statSync(join(command.cwd, 'keg_config', 'client.py')).mode & 0o060, 0o040, 'the release user can read the tool but not change it');
     return { code: 0, output: '{"id": "build-1", "state": "queued"}' };
   };
 
   const clock = { now: new Date('2026-12-28T10:00:00Z') };
-  const state = { live: options.liveCommit === undefined ? live : options.liveCommit, answer: options.answer ?? reply([]), recordFailures: options.recordFailures ?? 0, health: options.health ?? 'passed', leftover: [] as number[], held: false, releaseIds: ['release-live'], older: [] as unknown[], kevinHeld: false };
+  const state = { live: options.liveCommit === undefined ? live : options.liveCommit, answer: options.answer ?? reply([]), recordFailures: options.recordFailures ?? 0, health: options.health ?? 'passed', leftover: [] as number[], held: false, releaseIds: ['release-live'], older: [] as unknown[], kevinHeld: false, approved: false, waiting: true };
   const project: ProjectConfig = { ...PROJECT, ...(options.unproven === true ? { reviewedRelease: 'unproven' } : {}) };
   const deploys: unknown[] = [];
   const requests: string[] = [];
@@ -138,16 +144,16 @@ function setup(context: TestContext, options: Setup = {}) {
   const prompts: string[] = [];
   const filed: string[] = [];
   const db = openDatabase(':memory:');
-  const job = new ReviewedReleaseJob({
+  const start = (): ReviewedReleaseJob => new ReviewedReleaseJob({
     db, redactor: new Redactor(), now: () => clock.now, projects: [project], kegUrl: 'https://manta.test', basesWithoutLiveCommit: new Map(options.base === 'start' ? [['vivisualizer', live]] : []),
-    checkout: { dataDir: join(root, 'data'), user: USER, fs: realFsOps, exec, processesOf: async () => state.leftover },
-    requiresReleaseUser: true,
+    checkout: { dataDir: join(root, 'data'), user: USER, uploadUser: UPLOAD_USER, fs: realFsOps, exec, processesOf: async () => state.leftover },
+    requiresReleaseUsers: true,
     supervisor: { remoteMain: async () => git(app, 'rev-parse', 'main'), mainBundle: bundle(app), toolBundle: bundle(tool), autonomousClaudeAuth: async () => ({ kind: 'oauth', token: 'reviewer-credential' }) },
     manta,
     workbench: {
       listProjects: async () => [],
-      getTicket: async (id) => ({ ...(tickets.get(id) ?? assert.fail(id)), labels: state.held && requests.some((request) => request.endsWith('/plan')) ? ['hold'] : [], ...(state.kevinHeld ? { kevinHeld: true as const } : {}) }),
-      getTicketState: async (id) => ({ ticket: tickets.get(id), blocker: { cause: 'dependency', reason: 'waits', resolutionOwner: 'agent', resolutionAction: AWAITING_RELEASE_ACTION } }) as unknown as TicketState,
+      getTicket: async (id) => ({ ...(tickets.get(id) ?? assert.fail(id)), labels: state.held && requests.some((request) => request.endsWith('/plan')) ? ['hold'] : [], ...(state.kevinHeld ? { kevinHeld: true as const } : {}), ...(state.approved ? { decisions: [{ what: 'Ship it?', outcome: 'yes' }] } : {}) }) as unknown as WorkbenchTicket,
+      getTicketState: async (id) => ({ ticket: { ...tickets.get(id), status: state.waiting ? 'blocked' : 'ready' }, blocker: { cause: 'dependency', reason: 'waits', resolutionOwner: 'agent', resolutionAction: AWAITING_RELEASE_ACTION } }) as unknown as TicketState,
       updateTicket: async (id, _version, patch) => {
         updates.push({ id, patch });
         return tickets.get(id) ?? assert.fail(id);
@@ -170,11 +176,14 @@ function setup(context: TestContext, options: Setup = {}) {
       return state.answer;
     },
   });
+  let job = start();
+  const restart = (): void => void (job = start());
   const look = async (): Promise<void> => {
     await job.tick();
     await job.whenIdle();
   };
-  return { app, filed, look, clock, state, commands, requests, updates, records, prompts, revoked, minted, head, live, db, project, deploys };
+  const dataDir = join(root, 'data');
+  return { app, dataDir, restart, filed, look, clock, state, commands, requests, updates, records, prompts, revoked, minted, head, live, db, project, deploys };
 }
 
 test('main is released only after the reviewer passes everything since the live commit, built apart from coding runs at that exact commit', async (context) => {
@@ -186,7 +195,7 @@ test('main is released only after the reviewer passes everything since the live 
   assert.match(run.prompts[0] ?? '', /edits dependency or lockfile entries[^]*package-lock\.json[^]*\+page\(\);/);
   const [install, prepare, killed, upload, killedAgain] = run.commands;
   assert.deepEqual([install?.args.slice(0, 3), prepare?.args, killed?.args.at(-1), killedAgain?.args.at(-1)], [['npm', 'ci', '--ignore-scripts'], ['npm', 'run', 'build:web'], 'kill -KILL -1', 'kill -KILL -1']);
-  assert.equal(run.commands.every((command) => command.uid === USER.uid), true);
+  assert.equal(run.commands.map((command) => command.as).join(), 'build,build,build,upload,upload', 'the user that ran the build never holds the credential');
   assert.equal(JSON.stringify([install?.env, prepare?.env]).includes(TOKEN), false, 'repository scripts never see the credential');
   assert.equal(upload?.env['KEG_TOKEN'], TOKEN);
   assert.equal(JSON.parse(upload?.args.at(-1) ?? '{}').expected_commit, run.head);
@@ -351,4 +360,159 @@ test("BULLPEN-720: a build cannot add to the upload's git folder, where a file c
     assert.equal(run.commands.some((command) => command.args[0] === 'python3'), false, entry);
     assert.deepEqual(run.deploys, [], entry);
   }
+});
+
+test('BULLPEN-720: a proven service whose live release names no commit is reviewed from the last commit Bullpen released', async (context) => {
+  const run = setup(context);
+  await run.look();
+  run.state.live = null;
+  const next = commit(run.app, 'VIVI-3: more', { 'src/more.js': 'more();\n' });
+  await run.look();
+  assert.match(run.prompts[1] ?? '', /VIVI-3: more/);
+  assert.doesNotMatch(run.prompts[1] ?? '', /VIVI-2: add the page/);
+  assert.equal(run.records[1]?.commitSha, next);
+});
+
+test('BULLPEN-720: work that went live but was not recorded is covered by the next record, also when main moved or a run deployed it', async (context) => {
+  await context.test('main moved', async (inner) => {
+    const run = setup(inner, { recordFailures: 1 });
+    run.db.prepare("INSERT INTO events (ts, actor, kind, project, payload) VALUES ('2026-12-28', 'release', 'deploy', 'vivisualizer', ?)").run(JSON.stringify({ stage: 'reviewed_release', proven: true, settled: run.live }));
+    await run.look();
+    const next = commit(run.app, 'VIVI-3: more', { 'src/more.js': 'more();\n' });
+    await run.look();
+    assert.deepEqual(run.records.map((record) => [record.commitSha, [...record.covers].sort()]), [[next, git(run.app, 'rev-list', `${run.live}..main`).split('\n').sort()]]);
+  });
+  await context.test('a run deployed it', async (inner) => {
+    const run = setup(inner);
+    run.db.prepare("INSERT INTO events (ts, actor, kind, project, payload) VALUES ('2026-12-28', 'release', 'deploy', 'vivisualizer', ?)").run(JSON.stringify({ stage: 'reviewed_release', proven: true, settled: run.live }));
+    run.state.live = run.head;
+    await run.look();
+    await run.look();
+    assert.deepEqual([run.prompts, run.deploys], [[], []]);
+    assert.deepEqual(run.records.map((record) => [record.commitSha, [...record.covers].sort()]), [[run.head, git(run.app, 'rev-list', `${run.live}..main`).split('\n').sort()]]);
+  });
+});
+
+test('BULLPEN-720: released tickets that still wait are handed to Leon, not left waiting', async (context) => {
+  const run = setup(context);
+  await run.look();
+  assert.deepEqual(run.updates.map(({ id, patch }) => [id, patch['status'], (patch['blocker'] as { cause: string }).cause]), [['VIVI-2', 'blocked', 'verification'], ['VIVI-3', 'blocked', 'verification']]);
+});
+
+test('BULLPEN-720: a commit that was turned down is reviewed again when Kevin decides or its ticket waits again, three times at most', async (context) => {
+  const cases: Array<[string, (state: ReturnType<typeof setup>['state']) => void, number]> = [
+    ['nothing changed', (state) => void (state.waiting = false), 1],
+    ['the ticket waits again', () => {}, 3],
+    ['Kevin decided', (state) => { state.waiting = false; state.approved = true; }, 2],
+  ];
+  for (const [name, change, reviews] of cases) {
+    await context.test(name, async (inner) => {
+      const run = setup(inner, { answer: reply([BLOCKER]) });
+      await run.look();
+      change(run.state);
+      for (let hour = 0; hour < 5; hour += 1) {
+        run.clock.now = new Date(run.clock.now.getTime() + RETRY_MS);
+        await run.look();
+      }
+      assert.equal(run.prompts.length, reviews);
+      assert.deepEqual(run.deploys, []);
+    });
+  }
+});
+
+test('BULLPEN-720: a restart of Bullpen does not redeploy a service whose last try failed before its wait is over', async (context) => {
+  const run = setup(context, { unproven: true, health: 'failed' });
+  await run.look();
+  run.restart();
+  await run.look();
+  assert.equal(run.deploys.length, 1);
+  run.clock.now = new Date(run.clock.now.getTime() + RETRY_MS);
+  await run.look();
+  run.restart();
+  run.clock.now = new Date(run.clock.now.getTime() + RETRY_MS);
+  await run.look();
+  assert.equal(run.deploys.length, 2, 'the wait still doubles after a restart');
+});
+
+test('BULLPEN-720: an important finding that does not stop the release is filed', async (context) => {
+  const run = setup(context, { answer: reply([{ ...BLOCKER, severity: 'important', kind: 'other' }]) });
+  await run.look();
+  assert.equal(run.deploys.length, 1);
+  assert.match(run.filed.join(), /^Release reviewer note: important: src\/app\.js:1/);
+});
+
+test('BULLPEN-720: files are not removed while a process of the release user may still change them', async (context) => {
+  const run = setup(context);
+  run.state.leftover = [4242];
+  await run.look();
+  assert.equal(readdirSync(join(run.dataDir, 'reviewed-release')).length, 1);
+});
+
+test('BULLPEN-720: a build that changes a file the reviewer read releases nothing', async (context) => {
+  const cases: Array<[string, (repo: string) => void]> = [
+    ['changed', (repo) => writeFileSync(join(repo, 'Dockerfile'), 'FROM other\n')],
+    ['replaced', (repo) => { rmSync(join(repo, 'Dockerfile')); mkdirSync(join(repo, 'Dockerfile')); }],
+  ];
+  for (const [name, build] of cases) {
+    const run = setup(context, { build });
+    await run.look();
+    assert.deepEqual(run.deploys, [], name);
+    const errors = run.db.prepare("SELECT payload FROM events WHERE kind = 'error'").all().map((row) => String(row['payload']));
+    assert.match(errors.join(), /of the reviewed commit/, name);
+  }
+});
+
+const CLIENT = `
+import json, os, stat, sys
+payload = json.loads(sys.argv[2])
+root = payload["project_path"]
+built = os.stat(os.path.join(root, "dist", "run.sh"))
+print(json.dumps({"id": "build-1", "uid": os.getuid(), "owner": built.st_uid, "mode": stat.S_IMODE(built.st_mode), "token": os.environ["KEG_TOKEN"] == "${TOKEN}"}))
+`;
+
+const BUILD = `
+set -e
+mkdir dist
+echo "#!/bin/sh" > dist/run.sh
+chmod 700 dist/run.sh
+id -u > dist/uid.txt
+if cat ../../review/keg.json; then exit 1; fi
+if env | grep -i -E "token|key"; then exit 1; fi
+`;
+
+test('BULLPEN-720: the real prepare and upload commands run, as two users of their own where the test runs as root', async (context) => {
+  const root = mkdtempSync(join(tmpdir(), 'reviewed-real-'));
+  chmodSync(root, 0o711);
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  const isRoot = process.getuid?.() === 0;
+  if (!isRoot) context.diagnostic('the switch of users needs root: the Docker test stage runs it');
+  const app = repository(root, 'app');
+  const lock = { name: 'app', lockfileVersion: 3, requires: true, packages: { '': { name: 'app' } } };
+  const script = isRoot ? `${BUILD}setsid sleep 600 > /dev/null 2>&1 &\n` : BUILD.replace(/^if cat .*$/m, '');
+  commit(app, 'VIVI-1: start', {
+    'keg.json': JSON.stringify({ service: 'vivisualizer', prepare: ['sh', 'build.sh'], include: ['dist'] }), '.gitignore': 'dist\n',
+    'package.json': '{"name":"app"}', 'package-lock.json': JSON.stringify(lock), 'build.sh': script,
+  });
+  const tool = repository(root, 'tool');
+  commit(tool, 'client', { 'services/keg-config/keg_config/__init__.py': '', 'services/keg-config/keg_config/client.py': CLIENT });
+  const bundle = (repo: string) => {
+    const bundlePath = join(root, `${repo === app ? 'app' : 'tool'}.bundle`);
+    git(repo, 'bundle', 'create', '--quiet', bundlePath, 'main');
+    return { dir: root, bundlePath, commit: git(repo, 'rev-parse', 'main') };
+  };
+  const [user, uploadUser] = isRoot ? [{ uid: 1010, gid: 1010 }, { uid: 1011, gid: 1011 }] : [undefined, undefined];
+  let uploaded = '';
+  const exec: ReleaseExec = async (command, as, signal) => {
+    const done = await runAsCoord(command, as, signal);
+    if (command.args[0] === 'python3') uploaded = done.output;
+    return done;
+  };
+  const checkout = await openCheckout({ dataDir: join(root, 'data'), user, uploadUser, fs: realFsOps, exec }, 'release-1', { main: bundle(app), tool: bundle(tool) }, new AbortController().signal);
+  await checkout.prepare();
+  const job = await checkout.upload({ service: 'vivisualizer', token: TOKEN, kegUrl: 'https://manta.test', agent: 'bullpen', sourceTask: '', releaseId: 'release-1', redact: (text) => text });
+  const uid = isRoot ? 1011 : process.getuid?.();
+  assert.equal(job, 'build-1');
+  assert.deepEqual(JSON.parse(uploaded), { id: 'build-1', uid, owner: uid, mode: 0o755, token: true });
+  checkout.remove();
+  assert.equal(existsSync(checkout.dir), false);
 });

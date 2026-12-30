@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { rmSync } from 'node:fs';
 import type { DatabaseSync } from 'node:sqlite';
 import { hasWorkbenchHoldLabel } from '../ask-first-labels.js';
@@ -20,20 +20,26 @@ import { activeHold } from '../store/holds.js';
 import type { Redactor } from '../store/redact.js';
 import { hasTrustedCreator, hasTrustedText } from '../trusted-start.js';
 import { cutCredentialShapes } from '../web/client-json.js';
-import { sendBackHeld } from './close.js';
+import { handUnconfirmedToReview, sendBackHeld, waitsOnRelease } from './close.js';
+import type { CloseDeps, CloseOutcome } from './close.js';
 import { recordLive } from './live-record.js';
 import { openCheckout, removeCheckouts } from './reviewed-checkout.js';
 import type { Checkout, CheckoutOptions } from './reviewed-checkout.js';
 import type { LiveRelease, Manta } from './reviewed-manta.js';
+import { isProven, lastEntry, objectionsTo, REVIEWED_STAGE, settledHead, storedRetry } from './reviewed-store.js';
+import type { Entry, Passed, Retry } from './reviewed-store.js';
 import { MAX_REWORK_RUNS, recordRework, reworkRuns } from './rework.js';
 
-const STAGE = 'reviewed_release';
 const ACTOR = 'release';
 export const RELEASE_MANTA_AGENT = 'bullpen-release';
 const RETRY_MS = 60 * 60 * 1000;
 const MAX_RETRY_MS = 24 * RETRY_MS;
 const FAILURES_BEFORE_TICKET = 3;
+const MAX_OBJECTIONS_PER_COMMIT = 3;
 const REVIEW_PRIORITY = 1;
+const FINDING_PRIORITY = 2;
+const FINDING_LABEL = 'release-finding';
+const FINDING_TITLE_CHARS = 120;
 const RELEASE_ID_BYTES = 8;
 const MAX_TICKET_TEXT_CHARS = 6000;
 const MAX_ACCEPTANCE_CHARS = 40_000;
@@ -51,7 +57,7 @@ export interface ReviewedReleaseDeps {
   kegUrl: string;
   basesWithoutLiveCommit: ReadonlyMap<string, string>;
   checkout: CheckoutOptions;
-  requiresReleaseUser: boolean;
+  requiresReleaseUsers: boolean;
   supervisor: {
     remoteMain(projectName: string): Promise<string>;
     mainBundle(projectName: string): Promise<SeedBundle>;
@@ -66,27 +72,10 @@ export interface ReviewedReleaseDeps {
   reviewer?: (auth: ClaudeAuth, workRoot: string, signal: AbortSignal) => ClaudeRunner;
 }
 
-interface Passed {
-  head: string;
-  base: string;
-  covers: string[];
-}
-
 export function applyReleaseProofs(db: DatabaseSync, projects: readonly ProjectConfig[]): void {
-  const proof = db.prepare("SELECT 1 FROM events WHERE kind = 'deploy' AND project = ? AND json_extract(payload, '$.stage') = ? AND json_extract(payload, '$.proven') = 1 LIMIT 1");
   for (const project of projects.filter(isReleaseReviewCandidate)) {
-    if (proof.get(project.name, STAGE) !== undefined) markReleaseProven(project);
+    if (isProven(db, project.name)) markReleaseProven(project);
   }
-}
-
-interface Retry {
-  at: number;
-  head: string | undefined;
-  failures: number;
-}
-
-interface Entry extends Passed {
-  state: 'passed' | 'objected' | 'recorded';
 }
 
 interface ReleaseTickets {
@@ -105,10 +94,7 @@ interface Shipment {
   tickets: readonly string[];
 }
 
-interface Change {
-  base: string;
-  head: string;
-  covers: string[];
+interface Change extends Passed {
   commitLines: string[];
   related: ReleaseTickets;
 }
@@ -119,19 +105,29 @@ function credentialOf(auth: ClaudeAuth): { key: string; value: string } {
   return { key: 'ANTHROPIC_AUTH_TOKEN', value: auth.token };
 }
 
+function findingLine(finding: ReviewVerdict['findings'][number]): string {
+  return `${finding.severity}: ${finding.file}${finding.line === undefined ? '' : `:${finding.line}`}: ${finding.text}`;
+}
+
+function digestOf(lines: readonly string[]): string {
+  return createHash('sha256').update(lines.join('\n')).digest('hex');
+}
+
+function backoffMs(failures: number): number {
+  return Math.min(RETRY_MS * 2 ** (failures - 1), MAX_RETRY_MS);
+}
+
 function objectionOf(review: ReviewVerdict): string {
-  const findings = review.findings
-    .filter((finding) => finding.blocking)
-    .map((finding) => `${finding.severity}: ${finding.file}${finding.line === undefined ? '' : `:${finding.line}`}: ${finding.text}`);
+  const findings = review.findings.filter((finding) => finding.blocking).map(findingLine);
   return [...findings, ...(review.needsKevin === undefined ? [] : [review.needsKevin])].join('\n');
 }
 
 export class ReviewedReleaseJob {
   private busy: Promise<void> | undefined;
   private swept = false;
-  private readonly retries = new Map<string, Retry>();
+  private failures = 0;
   private readonly heads = new Map<string, string>();
-  private readonly seenLive = new Map<string, string>();
+  private readonly rechecks = new Map<string, number>();
   private readonly abort = new AbortController();
 
   constructor(private readonly deps: ReviewedReleaseDeps) {}
@@ -155,11 +151,11 @@ export class ReviewedReleaseJob {
   private async sweep(): Promise<void> {
     for (const project of this.deps.projects.filter(isReleaseReviewCandidate)) {
       if (this.abort.signal.aborted) return;
-      const retry = this.retries.get(project.name);
+      const retry = storedRetry(this.deps.db, project.name);
+      this.failures = retry?.failures ?? 0;
       try {
-        if (retry !== undefined && this.deps.now().getTime() < retry.at && !(await this.hasNewerMain(project, retry))) continue;
+        if (retry !== undefined && this.deps.now().getTime() < retry.retryAt && !(await this.hasNewerMain(project, retry))) continue;
         await this.releaseProject(project);
-        if (this.retries.get(project.name) === retry) this.retries.delete(project.name);
       } catch (error) {
         await this.failed(project, cutCredentialShapes(this.deps.redactor.redact(errorMessage(error))));
       }
@@ -170,19 +166,19 @@ export class ReviewedReleaseJob {
     return isReviewedRelease(project) && retry.head !== undefined && (await this.deps.supervisor.remoteMain(project.name)) !== retry.head;
   }
 
-  private retryAfter(project: ProjectConfig, wait: number, failures: number): void {
-    this.retries.set(project.name, { at: this.deps.now().getTime() + wait, head: this.heads.get(project.name), failures });
+  private retryAfter(project: ProjectConfig, wait: number, failures: number): Retry {
+    return { retryAt: this.deps.now().getTime() + wait, head: this.heads.get(project.name), failures };
   }
 
   private async failed(project: ProjectConfig, message: string): Promise<void> {
-    const failures = (this.retries.get(project.name)?.failures ?? 0) + 1;
-    this.retryAfter(project, Math.min(RETRY_MS * 2 ** (failures - 1), MAX_RETRY_MS), failures);
+    const failures = this.failures + 1;
+    const retry = this.retryAfter(project, backoffMs(failures), failures);
     if (!isReviewedRelease(project)) {
-      this.event('error', project, { message: `Bullpen has not proven it can release this service, so coding runs still release it themselves: ${message}`, failures });
+      this.event('error', project, { message: `Bullpen has not proven it can release this service, so coding runs still release it themselves: ${message}`, ...retry });
       return;
     }
-    this.event('error', project, { message, failures });
     if (failures === FAILURES_BEFORE_TICKET) await this.fileStuck(project, message, failures);
+    this.event('error', project, { message, ...retry });
   }
 
   private async fileStuck(project: ProjectConfig, message: string, failures: number): Promise<void> {
@@ -200,31 +196,47 @@ export class ReviewedReleaseJob {
     if (!(await this.projectActive(project))) return;
     const head = await this.deps.supervisor.remoteMain(project.name);
     this.heads.set(project.name, head);
-    const last = this.lastEntry(project);
+    const last = lastEntry(this.deps.db, project.name);
     const proven = isReviewedRelease(project);
-    if (last?.head === head && last.state === 'objected') return;
-    if (proven && ((last?.head === head && last.state === 'recorded') || this.seenLive.get(project.name) === head)) return;
+    if (last?.head === head && last.state === 'objected' && !(await this.mayReviewAgain(project, last))) return;
+    if (proven && last?.head === head && last.state === 'recorded') return;
     const releaseId = randomBytes(RELEASE_ID_BYTES).toString('hex');
     const live = await this.deps.manta.withCredential({ service, subject: releaseId }, (token) => this.deps.manta.live(service, token));
-    if (!proven) {
-      await this.prove(project, service, releaseId, live, last);
+    if (!proven) await this.prove(project, service, releaseId, live, last);
+    else if (live.commit === head) await this.recordLiveMain(project, releaseId, head, live, last);
+    else await this.releaseMain(project, service, releaseId, live, last);
+  }
+
+  private async mayReviewAgain(project: ProjectConfig, objected: Entry): Promise<boolean> {
+    const now = this.deps.now().getTime();
+    if (now < (this.rechecks.get(project.name) ?? 0)) return false;
+    this.rechecks.set(project.name, now + RETRY_MS);
+    if (this.decisionsDigest(await this.ticketsOf(project, objected.tickets)) !== objected.decisions) return true;
+    if (objectionsTo(this.deps.db, project.name, objected.head) >= MAX_OBJECTIONS_PER_COMMIT) return false;
+    for (const id of objected.blamed ?? []) {
+      if (waitsOnRelease(await this.deps.workbench.getTicketState(id))) return true;
+    }
+    return false;
+  }
+
+  private decisionsDigest(related: ReleaseTickets): string {
+    return digestOf(this.decisionLines(related));
+  }
+
+  private async recordLiveMain(project: ProjectConfig, releaseId: string, head: string, live: LiveRelease, last: Entry | undefined): Promise<void> {
+    if (last?.head === head && last.state === 'passed') {
+      await this.record(project, last, live.releaseId);
       return;
     }
-    if (live.commit === head) {
-      if (last?.head === head) await this.record(project, last, live.releaseId);
-      this.seenLive.set(project.name, head);
-      return;
-    }
-    if (live.commit === undefined) throw new Error('Manta records no commit for the live release');
-    await this.releaseMain(project, service, releaseId, { commit: live.commit, releaseId: live.releaseId }, last);
+    await this.withCheckout(project, releaseId, undefined, async (checkout, main) => {
+      if (main === head) await this.record(project, await this.changeSince(project, checkout, [head], head), live.releaseId);
+    });
   }
 
   private async prove(project: ProjectConfig, service: string, releaseId: string, live: LiveRelease, last: Entry | undefined): Promise<void> {
     const commit = live.commit;
     if (commit === undefined) {
-      const base = this.deps.basesWithoutLiveCommit.get(service);
-      if (base === undefined) throw new Error('Manta records no commit for the live release, and there is no commit to review from');
-      await this.releaseMain(project, service, releaseId, { commit: base, releaseId: live.releaseId }, last);
+      await this.releaseMain(project, service, releaseId, live, last);
       return;
     }
     await this.withCheckout(project, releaseId, commit, async (checkout) => {
@@ -233,23 +245,31 @@ export class ReviewedReleaseJob {
     });
   }
 
-  private proven(project: ProjectConfig, commit: string, mantaRelease: string): void {
-    this.event('deploy', project, { proven: true, commit, release: mantaRelease });
+  private proven(project: ProjectConfig, settled: string, mantaRelease: string): void {
+    this.event('deploy', project, { proven: true, settled, release: mantaRelease });
     markReleaseProven(project);
   }
 
-  private async releaseMain(project: ProjectConfig, service: string, releaseId: string, from: { commit: string; releaseId: string }, last: Entry | undefined): Promise<void> {
+  private async releaseMain(project: ProjectConfig, service: string, releaseId: string, live: LiveRelease, last: Entry | undefined): Promise<void> {
+    const knownLive = [live.commit, settledHead(this.deps.db, project.name), this.deps.basesWithoutLiveCommit.get(service)].filter((commit) => commit !== undefined);
     await this.withCheckout(project, releaseId, undefined, async (checkout, head) => {
-      const change = await this.changeSince(project, checkout, from.commit, head);
-      if (change === undefined) return;
+      const change = await this.changeSince(project, checkout, knownLive, head);
+      if (this.waits(project, change)) return;
       const passedBefore = last?.state === 'passed' && last.head === change.head && last.base === change.base;
       if (!passedBefore && !(await this.review(project, checkout, change))) return;
-      await this.ship(project, { service, releaseId, checkout, replaces: from.releaseId }, change);
+      await this.ship(project, { service, releaseId, checkout, replaces: live.releaseId }, change);
     });
   }
 
+  private waits(project: ProjectConfig, change: Change): boolean {
+    const held = this.heldAmong(change.related);
+    if (held.length === 0 && change.commitLines.length > 0) return false;
+    this.event('deploy', project, { ...(held.length > 0 ? { waits: 'held tickets', held } : { waits: 'nothing new on main' }), ...this.retryAfter(project, RETRY_MS, 0) });
+    return true;
+  }
+
   private async withCheckout(project: ProjectConfig, releaseId: string, commit: string | undefined, use: (checkout: Checkout, head: string) => Promise<void>): Promise<void> {
-    if (this.deps.requiresReleaseUser && this.deps.checkout.user === undefined) throw new Error('no release user is configured, so nothing can be built apart from coding runs');
+    if (this.deps.requiresReleaseUsers && (this.deps.checkout.user === undefined || this.deps.checkout.uploadUser === undefined)) throw new Error('the release users are not configured, so nothing can be built apart from coding runs');
     if (!this.swept) removeCheckouts(this.deps.checkout.dataDir);
     this.swept = true;
     const bundles: SeedBundle[] = [];
@@ -267,23 +287,21 @@ export class ReviewedReleaseJob {
     }
   }
 
-  private async changeSince(project: ProjectConfig, checkout: Checkout, base: string, head: string): Promise<Change | undefined> {
-    await checkout.git(['cat-file', '-e', `${base}^{commit}`]);
-    const log = await checkout.git(['log', '--reverse', '--format=%H%x00%s', `${base}..${head}`]);
-    const commits = log.split('\n').filter((line) => line !== '').map((line) => {
-      const [sha = '', subject = ''] = line.split('\0');
-      return { sha, subject };
-    });
+  private async changeSince(project: ProjectConfig, checkout: Checkout, knownLive: readonly string[], head: string): Promise<Change> {
+    const onMain = new Set((await checkout.git(['rev-list', 'HEAD'])).split('\n'));
+    const base = knownLive.find((commit) => onMain.has(commit));
+    if (base === undefined) throw new Error('no commit on main is known to be live, so there is no commit to review from');
+    const settled = settledHead(this.deps.db, project.name);
+    const reviewed = await commitsBetween(checkout, base, head);
+    const unrecorded = settled === undefined || !onMain.has(settled) ? [] : await commitsBetween(checkout, settled, head);
+    const covered = new Map([...unrecorded, ...reviewed].map((commit) => [commit.sha, commit.subject]));
     const prefix = ticketPrefixOf(project);
-    const ids = [...new Set(commits.flatMap((commit) => ticketsNamedBy(commit.subject, prefix)))];
-    const related = await this.ticketsOf(project, ids);
-    const held = this.heldAmong(related);
-    if (held.length > 0) {
-      this.retryAfter(project, RETRY_MS, 0);
-      this.event('deploy', project, { waits: 'held tickets', held });
-      return undefined;
-    }
-    return { base, head, covers: [base, ...commits.map((commit) => commit.sha)], commitLines: commits.map((commit) => `${commit.sha.slice(0, 8)} ${commit.subject}`), related };
+    const ticketsIn = (subjects: Iterable<string>): string[] => [...new Set([...subjects].flatMap((subject) => ticketsNamedBy(subject, prefix)))];
+    return {
+      base, head, covers: [...new Set([base, ...covered.keys()])], tickets: ticketsIn(covered.values()),
+      commitLines: reviewed.map((commit) => `${commit.sha.slice(0, 8)} ${commit.subject}`),
+      related: await this.ticketsOf(project, ticketsIn(reviewed.map((commit) => commit.subject))),
+    };
   }
 
   private async ticketsOf(project: ProjectConfig, ids: string[]): Promise<ReleaseTickets> {
@@ -354,8 +372,29 @@ export class ReviewedReleaseJob {
       await this.sendBack(project, change, blockedTickets(verdict, change.related.ids) ?? change.related.ids, objectionOf(verdict));
       return false;
     }
-    this.enter(project, { state: 'passed', head: change.head, base: change.base, covers: change.covers }, { dependencyFiles });
+    this.enter(project, 'passed', change, { dependencyFiles, findings: verdict.findings.map(findingLine) });
+    await this.fileAdvisory(project, change, verdict);
     return true;
+  }
+
+  private async fileAdvisory(project: ProjectConfig, change: Change, verdict: ReviewVerdict): Promise<void> {
+    for (const finding of verdict.findings.filter((found) => found.severity === 'important' && !found.blocking)) {
+      const line = cutCredentialShapes(this.deps.redactor.redact(findingLine(finding)));
+      try {
+        await this.deps.workbench.createTicket({
+          projectId: project.workbenchProject,
+          title: `Release reviewer note: ${line.replace(/\s+/g, ' ').slice(0, FINDING_TITLE_CHARS)}`,
+          description: `The release reviewer found this in ${change.head}. It does not stop the release. Fix it, or close this with the reason it does not apply.\n\nFinding: ${line.slice(0, MAX_REASON_CHARS)}`,
+          acceptance: '- The finding is fixed in the code, or this ticket says why it does not apply.',
+          labels: [FINDING_LABEL],
+          status: 'needs_spec',
+          priority: FINDING_PRIORITY,
+          idempotencyKey: `reviewed-release:${project.name}:${digestOf([change.head, line])}`,
+        });
+      } catch (error) {
+        this.event('error', project, { message: `a finding that does not stop the release could not be filed: ${errorMessage(error)}`, finding: line });
+      }
+    }
   }
 
   private reviewerFor(auth: ClaudeAuth, workRoot: string): ClaudeRunner {
@@ -368,45 +407,50 @@ export class ReviewedReleaseJob {
   private async sendBack(project: ProjectConfig, change: Change, ids: readonly string[], objection: string): Promise<void> {
     const findings = cutCredentialShapes(this.deps.redactor.redact(objection)).slice(0, MAX_REASON_CHARS);
     const reason = `The release review turned this change down, so it is not live:\n${findings}`;
-    let sent = 0;
+    const blamed: string[] = [];
     for (const id of ids.filter((candidate) => change.related.tickets.has(candidate))) {
-      if (await this.rework(project, id, change.head, findings, reason)) sent += 1;
+      if (await this.rework(project, id, change.head, findings, reason)) blamed.push(id);
     }
-    if (sent === 0) await this.fileFinding(project, change.head, reason);
-    this.enter(project, { state: 'objected', head: change.head, base: change.base, covers: change.covers }, { findings });
+    if (blamed.length === 0) blamed.push(await this.fileFinding(project, digestOf([change.head, findings]), reason));
+    this.rechecks.set(project.name, this.deps.now().getTime() + RETRY_MS);
+    this.enter(project, 'objected', change, { findings, blamed, decisions: this.decisionsDigest(change.related) });
+  }
+
+  private closeDeps(project: ProjectConfig): CloseDeps {
+    return {
+      workbench: this.deps.workbench,
+      isTrusted: (ticket) => this.deps.isTrusted(project, ticket),
+      redact: (text) => this.deps.redactor.redact(text),
+    };
   }
 
   private async rework(project: ProjectConfig, id: string, head: string, findings: string, reason: string): Promise<boolean> {
-    const deps = {
-      workbench: this.deps.workbench,
-      isTrusted: (ticket: WorkbenchTicket): Promise<boolean> => this.deps.isTrusted(project, ticket),
-      redact: (text: string): string => this.deps.redactor.redact(text),
-    };
     const rerun = reworkRuns(this.deps.db, id) < MAX_REWORK_RUNS;
-    if ((await sendBackHeld(deps, id, reason, rerun)) !== 'sent') return false;
+    if ((await sendBackHeld(this.closeDeps(project), id, reason, rerun)) !== 'sent') return false;
     recordRework(this.deps.db, this.deps.redactor, { ticket: id, release: head, project: project.name, rerun, findings });
     await this.deps.workbench.comment(id, reason);
     return true;
   }
 
-  private async fileFinding(project: ProjectConfig, key: string, reason: string): Promise<void> {
-    await this.deps.workbench.createTicket({
+  private async fileFinding(project: ProjectConfig, key: string, reason: string): Promise<string> {
+    const filed = await this.deps.workbench.createTicket({
       projectId: project.workbenchProject,
       title: `Fix what keeps ${project.name} from being released`,
       description: reason,
       acceptance: 'main passes the release review and is released.',
-      labels: ['release-finding'],
+      labels: [FINDING_LABEL],
       status: 'ready',
       priority: 1,
       idempotencyKey: `reviewed-release:${project.name}:${key}`,
     });
+    return filed.id;
   }
 
   private async ship(project: ProjectConfig, built: Pick<Shipment, 'service' | 'releaseId' | 'checkout' | 'replaces'>, change: Change): Promise<void> {
     const anchor = change.related.ids.find((id) => change.related.trusted.has(id));
     const mantaRelease = await this.deploy(project, { ...built, anchor, force: false, tickets: change.related.ids });
     this.event('deploy', project, { released: change.head, release: mantaRelease });
-    if (!isReviewedRelease(project)) this.proven(project, change.head, mantaRelease);
+    if (!isReviewedRelease(project)) this.proven(project, change.base, mantaRelease);
     await this.record(project, change, mantaRelease);
   }
 
@@ -418,8 +462,13 @@ export class ReviewedReleaseJob {
     return this.deps.manta.withCredential(request, async (token) => {
       const redact = (text: string): string => this.deps.redactor.redact(text);
       const buildJobId = await checkout.upload({ service, token, kegUrl: this.deps.kegUrl, agent: RELEASE_MANTA_AGENT, sourceTask, releaseId, redact });
-      return this.deps.manta.deploy({ service, token, buildJobId, sourceTask, releaseId, force, signal: this.abort.signal, beforeDeploy: () => this.requireStillWanted(project, shipment, token) });
+      return this.deps.manta.deploy({ service, token, buildJobId, sourceTask, releaseId, force, signal: this.abort.signal, beforeDeploy: () => this.startDeploy(project, shipment, token) });
     });
+  }
+
+  private async startDeploy(project: ProjectConfig, shipment: Shipment, token: string): Promise<void> {
+    await this.requireStillWanted(project, shipment, token);
+    this.event('deploy', project, { deploying: shipment.releaseId, ...this.retryAfter(project, backoffMs(this.failures + 1), this.failures + 1) });
   }
 
   private async requireStillWanted(project: ProjectConfig, { service, replaces, tickets }: Shipment, token: string): Promise<void> {
@@ -443,23 +492,32 @@ export class ReviewedReleaseJob {
       projectId: project.workbenchProject, releaseId: mantaRelease, commit: passed.head, shipped: passed.covers, confirmed: undefined,
     });
     if (outcome.state !== 'recorded') throw new Error(`Workbench did not record the live release: ${outcome.message}`);
-    this.enter(project, { state: 'recorded', head: passed.head, base: passed.base, covers: passed.covers }, { release: mantaRelease });
+    this.enter(project, 'recorded', passed, { release: mantaRelease });
+    await this.handOpenTicketsToLeon(project, passed, mantaRelease);
   }
 
-  private lastEntry(project: ProjectConfig): Entry | undefined {
-    const row = this.deps.db
-      .prepare("SELECT payload FROM events WHERE kind = 'deploy' AND project = ? AND json_extract(payload, '$.stage') = ? AND json_extract(payload, '$.state') IS NOT NULL ORDER BY id DESC LIMIT 1")
-      .get(project.name, STAGE);
-    return row === undefined ? undefined : (JSON.parse(String(row['payload'])) as Entry);
+  private async handOpenTicketsToLeon(project: ProjectConfig, { head, tickets }: Passed, mantaRelease: string): Promise<void> {
+    const outcome: CloseOutcome = { closed: [], skipped: [], failed: [] };
+    const deps = { ...this.closeDeps(project), isHeld: (id: string): boolean => activeHold(this.deps.db, id, this.deps.now()) !== undefined };
+    await handUnconfirmedToReview(deps, tickets, `${project.name} is live at ${head} (release ${mantaRelease}), but no second agent confirmed this ticket is finished, so it was not closed.`, outcome);
+    if (outcome.failed.length > 0) this.event('error', project, { message: 'released tickets could not be handed to Leon', failed: outcome.failed });
   }
 
-  private enter(project: ProjectConfig, entry: Entry, extra: Record<string, unknown>): void {
-    this.event('deploy', project, { ...entry, ...extra });
+  private enter(project: ProjectConfig, state: Entry['state'], { head, base, covers, tickets }: Passed, extra: Record<string, unknown>): void {
+    this.event('deploy', project, { state, head, base, covers, tickets, ...extra });
   }
 
   private event(kind: 'deploy' | 'error', project: ProjectConfig, payload: Record<string, unknown>): void {
-    appendEvent(this.deps.db, this.deps.redactor, { actor: ACTOR, kind, project: project.name, payload: { stage: STAGE, ...payload } });
+    appendEvent(this.deps.db, this.deps.redactor, { actor: ACTOR, kind, project: project.name, payload: { stage: REVIEWED_STAGE, ...payload } });
   }
+}
+
+async function commitsBetween(checkout: Checkout, base: string, head: string): Promise<Array<{ sha: string; subject: string }>> {
+  const log = await checkout.git(['log', '--reverse', '--format=%H%x00%s', `${base}..${head}`]);
+  return log.split('\n').filter((line) => line !== '').map((line) => {
+    const [sha = '', subject = ''] = line.split('\0');
+    return { sha, subject };
+  });
 }
 
 function isHeld(ticket: WorkbenchTicket | undefined): boolean {

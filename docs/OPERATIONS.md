@@ -508,21 +508,32 @@ The list is `REVIEWED_RELEASE_SERVICES` in `src/config.ts`. A listed service sta
 it themselves as before. Bullpen (`src/release/reviewed.ts`) proves it can release it by rebuilding and force
 redeploying the commit of the newest Manta release from a GitHub clone (this restarts the service once) and, when
 Manta reports it healthy, records the proof as a `reviewed_release` event. A failed proof is an `error` event, leaves
-runs as they were and is retried after 1h, doubling up to 24h. When Manta records no commit for the live release
-(kwant), the proof is instead a first reviewed release of main, read from the commit pinned in
-`REVIEW_BASES_WITHOUT_LIVE_COMMIT` (kwant's last commit on main before the day of its live release).
+runs as they were and is retried after 1h, doubling up to 24h; the wait is in the event (`retryAt`), so a restart of
+Bullpen does not shorten it. When Manta records no commit for the live release (kwant), the proof is instead a first
+reviewed release of main, read from the commit pinned in `REVIEW_BASES_WITHOUT_LIVE_COMMIT` (kwant's last commit on
+main before the day of its live release).
 
 Once proven, runs started after that get no deploy credential, not even a stored `keg-token-<service>`: they push (or
 merge their pull request) and the ticket waits, blocked, until the commit is live. On each heartbeat Bullpen pins
 main's commit, has the release reviewer read everything from the live commit to it (dependency and lockfile changes
 are named to the reviewer), and only on a pass builds that commit: `npm ci` and keg.json's `prepare` run as the release
-user (`BULLPEN_RELEASE_UID/GID`, 1010 in the image) with no credential, then the jonas-config client uploads with a
-freshly minted credential. The upload is made from a second, fresh clone that gets only the files the build added
-under keg.json's `include` paths, after every process of the release user is gone. Right before the deploy, autonomy,
-the project's status, ticket holds and the live release are read again. Without that user nothing is released. The release is recorded in Workbench only after
-Manta's deploy job succeeded, which closes the waits. A blocking finding sends the named tickets back to Ready with the
-findings (after 3 reworks they stay blocked for Leon). A reviewer or a read that fails releases nothing and is retried
-an hour later. A held ticket in the range delays the release. `prepare` must not change tracked files.
+user (`BULLPEN_RELEASE_UID/GID`, 1010 in the image) with no credential, then the jonas-config client uploads as a
+second user (`BULLPEN_RELEASE_UPLOAD_UID/GID`, 1011) with a freshly minted credential. The upload is made from a
+second, fresh clone that gets only the files the build added under keg.json's `include` paths, after every process of
+the release user is gone. A build that changes a file of the commit under `include` releases nothing; `node_modules`
+folders in the output are left out. Right before the deploy, autonomy, the project's status, ticket holds and the live
+release are read again. Without both users nothing is released, and runs release as before.
+
+If the live release names no commit on main (a deploy by hand, a rollback, an older run), the review starts from the
+last commit Bullpen recorded, then from the pinned one. The release is recorded in Workbench only after Manta's deploy
+job succeeded, covering everything since the last recorded commit, also when someone else deployed main. Tickets still
+waiting after that go to Leon, because no second agent checks them here.
+
+A blocking finding sends the named tickets back to Ready with the findings (after 3 reworks they stay blocked for
+Leon). The same commit is reviewed again when a new decision of Kevin's appears on its tickets, or (3 objections at
+most) when a ticket sent back waits for a release again without a new commit. Important findings that do not block are
+filed as `release-finding` tickets. A reviewer or a read that fails releases nothing and is retried later; the third
+failure in a row files a ticket. A held ticket in the range delays the release.
 
 ## Self-deploy
 

@@ -184,6 +184,7 @@ export interface AppConfig {
   depsUser: CoordUser | undefined;
   releaseTestUser?: CoordUser | undefined;
   releaseUser?: CoordUser;
+  releaseUploadUser?: CoordUser;
   chatgptUsers?: { codex: CoordUser; git: CoordUser } | undefined;
   depCache: boolean;
   containerProjects?: string[];
@@ -394,6 +395,8 @@ const envSchema = z.object({
   BULLPEN_RELEASE_TEST_GID: optionalIdSchema,
   BULLPEN_RELEASE_UID: optionalIdSchema,
   BULLPEN_RELEASE_GID: optionalIdSchema,
+  BULLPEN_RELEASE_UPLOAD_UID: optionalIdSchema,
+  BULLPEN_RELEASE_UPLOAD_GID: optionalIdSchema,
   BULLPEN_DEP_CACHE: z.string().optional(),
   BULLPEN_CONTAINER_PROJECTS: z.string().optional(),
   BULLPEN_BECKWITH_PROJECTS: z.string().optional(),
@@ -684,7 +687,7 @@ function parsePrototypeCoordUser(
 }
 
 function parseSeparateUser(
-  prefix: 'BULLPEN_SCREENSHOT' | 'BULLPEN_DEPS' | 'BULLPEN_RELEASE' | 'BULLPEN_RELEASE_TEST' | 'BULLPEN_CHATGPT' | 'BULLPEN_CHATGPT_GIT',
+  prefix: 'BULLPEN_SCREENSHOT' | 'BULLPEN_DEPS' | 'BULLPEN_RELEASE' | 'BULLPEN_RELEASE_UPLOAD' | 'BULLPEN_RELEASE_TEST' | 'BULLPEN_CHATGPT' | 'BULLPEN_CHATGPT_GIT',
   uid: string | undefined,
   gid: string | undefined,
   others: ReadonlyArray<CoordUser | undefined>,
@@ -831,6 +834,9 @@ export function loadConfig(env: NodeJS.ProcessEnv, projectsJson: string): AppCon
   const releaseUser = envResult.success
     ? parseSeparateUser('BULLPEN_RELEASE', envResult.data.BULLPEN_RELEASE_UID, envResult.data.BULLPEN_RELEASE_GID, [...others, chatgptUser, chatgptGitUser, releaseTestUser], problems)
     : undefined;
+  const releaseUploadUser = envResult.success
+    ? parseSeparateUser('BULLPEN_RELEASE_UPLOAD', envResult.data.BULLPEN_RELEASE_UPLOAD_UID, envResult.data.BULLPEN_RELEASE_UPLOAD_GID, [...others, chatgptUser, chatgptGitUser, releaseTestUser, releaseUser], problems)
+    : undefined;
 
   if (!envResult.success || problems.length > 0) {
     throw new ConfigError(`Invalid configuration:\n${problems.join('\n')}`);
@@ -853,6 +859,7 @@ export function loadConfig(env: NodeJS.ProcessEnv, projectsJson: string): AppCon
     depsUser,
     ...(releaseTestUser === undefined ? {} : { releaseTestUser }),
     ...(releaseUser === undefined ? {} : { releaseUser }),
+    ...(releaseUploadUser === undefined ? {} : { releaseUploadUser }),
     ...(chatgptUser === undefined || chatgptGitUser === undefined ? {} : { chatgptUsers: { codex: chatgptUser, git: chatgptGitUser } }),
     depCache: defaultOn(values.BULLPEN_DEP_CACHE),
     ...containerSettings(values, projects),

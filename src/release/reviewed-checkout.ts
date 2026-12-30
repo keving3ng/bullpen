@@ -32,6 +32,7 @@ export type ReleaseExec = typeof runAsCoord;
 export interface CheckoutOptions {
   dataDir: string;
   user: CoordUser | undefined;
+  uploadUser: CoordUser | undefined;
   fs: FsOps;
   exec?: ReleaseExec;
   processesOf?: (uid: number) => Promise<number[]>;
@@ -107,7 +108,7 @@ export interface CheckoutSource {
 
 export async function openCheckout(options: CheckoutOptions, releaseId: string, bundles: CheckoutSource, signal: AbortSignal): Promise<Checkout> {
   const commit = bundles.commit ?? bundles.main.commit;
-  const { fs, user } = options;
+  const { fs, user, uploadUser } = options;
   const exec = options.exec ?? runAsCoord;
   const paths = pathsOf(options.dataDir, releaseId);
   const root = join(options.dataDir, ROOT_DIR_NAME);
@@ -119,19 +120,22 @@ export async function openCheckout(options: CheckoutOptions, releaseId: string, 
   };
   const clone = (bundle: string, target: string, home: string, as: CoordUser | undefined): Promise<string> =>
     run({ args: ['git', 'clone', '--quiet', '--branch', 'main', bundle, target], cwd: paths.dir, env: envFor(home), timeoutMs: CLONE_TIMEOUT_MS }, as, 'git clone');
-  const ownedDir = (dir: string): void => {
+  const ownedDir = (dir: string, owner: CoordUser | undefined): void => {
     fs.mkdirNew(dir, COORD_DIR_MODE);
     fs.chmod(dir, COORD_DIR_MODE);
-    if (user !== undefined) fs.chown(dir, user.uid, user.gid);
+    if (owner !== undefined) fs.chown(dir, owner.uid, owner.gid);
   };
 
-  const shareWithReleaser = async (dir: string): Promise<void> => {
-    if (user === undefined) return;
+  const shareWithUploader = async (dir: string): Promise<void> => {
+    if (uploadUser === undefined) return;
     const env = envFor(paths.reviewHome);
-    await run({ args: ['chgrp', '-R', String(user.gid), dir], cwd: paths.dir, env, timeoutMs: CLONE_TIMEOUT_MS }, undefined, 'chgrp');
+    await run({ args: ['chgrp', '-R', String(uploadUser.gid), dir], cwd: paths.dir, env, timeoutMs: CLONE_TIMEOUT_MS }, undefined, 'chgrp');
     await run({ args: ['chmod', '-R', 'g+rX,g-w,o-rwx', dir], cwd: paths.dir, env, timeoutMs: CLONE_TIMEOUT_MS }, undefined, 'chmod');
   };
-  const remove = (): void => rmSync(paths.dir, { recursive: true, force: true });
+  const running = new Set<number>();
+  const remove = (): void => {
+    if (running.size === 0) rmSync(paths.dir, { recursive: true, force: true });
+  };
   const git = gitRunner({ cwd: paths.review, env: envFor(paths.reviewHome), globalArgs: ['--no-replace-objects'], signal });
 
   try {
@@ -149,9 +153,9 @@ export async function openCheckout(options: CheckoutOptions, releaseId: string, 
       await git(['checkout', '--quiet', '--detach', commit]);
     }
     await clone(bundles.tool.bundlePath, paths.tool, paths.reviewHome, undefined);
-    await shareWithReleaser(paths.tool);
-    ownedDir(paths.work);
-    ownedDir(paths.prepareHome);
+    await shareWithUploader(paths.tool);
+    ownedDir(paths.work, user);
+    ownedDir(paths.prepareHome, user);
     copyCoordFile(bundles.main.bundlePath, paths.bundle);
     if (user !== undefined) fs.chown(paths.bundle, user.uid, user.gid);
     await clone(paths.bundle, paths.repo, paths.prepareHome, user);
@@ -163,15 +167,20 @@ export async function openCheckout(options: CheckoutOptions, releaseId: string, 
     throw error;
   }
 
-  const stopReleaseProcesses = async (): Promise<void> => {
-    if (user === undefined) return;
-    const killed = await exec({ args: KILL_ALL_COORD_PROCESSES, cwd: '/', env: envFor(paths.prepareHome), timeoutMs: MINUTE_MS }, user, signal);
+  const stopProcessesOf = async (owner: CoordUser | undefined, home: string): Promise<void> => {
+    if (owner === undefined) return;
+    running.add(owner.uid);
+    const deadline = AbortSignal.timeout(MINUTE_MS);
+    const killed = await exec({ args: KILL_ALL_COORD_PROCESSES, cwd: '/', env: envFor(home), timeoutMs: MINUTE_MS }, owner, deadline);
     if (killed.code !== 0 && !killed.output.includes(NO_PROCESS_LEFT)) throw new Error(`the release user's processes could not be killed: ${killed.output.slice(-MAX_ERROR_CHARS)}`);
-    const running = options.processesOf ?? ((uid: number): Promise<number[]> => processesOf(uid, '/proc'));
+    const pidsOf = options.processesOf ?? ((uid: number): Promise<number[]> => processesOf(uid, '/proc'));
     for (let check = 0; check < EXIT_CHECKS; check += 1) {
-      if ((await running(user.uid)).length === 0) return;
-      await sleepUnlessAborted(EXIT_CHECK_MS, signal, true);
-      signal.throwIfAborted();
+      if ((await pidsOf(owner.uid)).length === 0) {
+        running.delete(owner.uid);
+        return;
+      }
+      await sleepUnlessAborted(EXIT_CHECK_MS, deadline, true);
+      deadline.throwIfAborted();
     }
     throw new Error('processes of the release user are still running');
   };
@@ -190,9 +199,9 @@ export async function openCheckout(options: CheckoutOptions, releaseId: string, 
       await run({ args: ['git', 'checkout', '--quiet', '--detach', commit], cwd: paths.upload, env: envFor(paths.reviewHome), timeoutMs: CLONE_TIMEOUT_MS }, undefined, 'git checkout');
     }
     copyBuildOutputs(paths.repo, paths.upload, include);
-    ownedDir(paths.uploadHome);
-    if (user === undefined) return;
-    await run({ args: ['chown', '-R', `${user.uid}:${user.gid}`, paths.upload], cwd: paths.dir, env: envFor(paths.reviewHome), timeoutMs: CLONE_TIMEOUT_MS }, undefined, 'chown');
+    ownedDir(paths.uploadHome, uploadUser);
+    if (uploadUser === undefined) return;
+    await run({ args: ['chown', '-R', `${uploadUser.uid}:${uploadUser.gid}`, paths.upload], cwd: paths.dir, env: envFor(paths.reviewHome), timeoutMs: CLONE_TIMEOUT_MS }, undefined, 'chown');
   };
 
   return {
@@ -204,7 +213,7 @@ export async function openCheckout(options: CheckoutOptions, releaseId: string, 
       try {
         await runScripts(textList(descriptor, 'prepare'));
       } finally {
-        await stopReleaseProcesses();
+        await stopProcessesOf(user, paths.prepareHome);
       }
       await assembleUpload(textList(descriptor, 'include'));
     },
@@ -230,14 +239,14 @@ export async function openCheckout(options: CheckoutOptions, releaseId: string, 
       };
       const args = ['python3', '-B', '-s', '-m', 'keg_config.client', 'build-prepared', JSON.stringify(payload)];
       try {
-        const output = await run({ args, cwd: library, env, timeoutMs: UPLOAD_TIMEOUT_MS }, user, 'the Manta upload');
+        const output = await run({ args, cwd: library, env, timeoutMs: UPLOAD_TIMEOUT_MS }, uploadUser, 'the Manta upload');
         const job: unknown = JSON.parse(output.slice(output.indexOf('{')));
         if (!isRecord(job) || typeof job['id'] !== 'string') throw new Error('the Manta upload named no build job');
         return job['id'];
       } catch (error) {
         throw new Error(redact(error instanceof Error ? error.message : String(error)), { cause: error });
       } finally {
-        await stopReleaseProcesses();
+        await stopProcessesOf(uploadUser, paths.uploadHome);
       }
     },
   };

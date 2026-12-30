@@ -370,7 +370,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   }, { user: config.prototypeCoordUser, projectNames: [] });
   assertNoCriticalLayoutProblems(layoutProblems);
   const db = openDatabase(join(config.dataDir, DB_FILE_NAME));
-  if (config.releaseUser !== undefined || config.coordUser === undefined) applyReleaseProofs(db, config.projects);
+  if ((config.releaseUser !== undefined && config.releaseUploadUser !== undefined) || config.coordUser === undefined) applyReleaseProofs(db, config.projects);
   applyCodeLifecycles(db, config.projects, isProtectedProject);
   const capabilityConfig: CapabilityConfig = { get projects() { return config.projects; }, isProtected: isProtectedProject };
   seedDirectiveZero(db);
@@ -877,8 +877,8 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   };
   const reviewedReleases = new ReviewedReleaseJob({
     db, redactor, now, projects: config.projects, kegUrl: config.kegUrl, supervisor, recordLiveRelease, basesWithoutLiveCommit: REVIEW_BASES_WITHOUT_LIVE_COMMIT, workbench: workbenchFor(RELEASE_AGENT),
-    checkout: { dataDir: config.dataDir, user: config.releaseUser, fs: realFsOps },
-    requiresReleaseUser: config.coordUser !== undefined,
+    checkout: { dataDir: config.dataDir, user: config.releaseUser, uploadUser: config.releaseUploadUser, fs: realFsOps },
+    requiresReleaseUsers: config.coordUser !== undefined,
     autonomyAllowed: async () => getDirective(db, DIRECTIVE_ZERO)?.active === true,
     isTrusted: async (project, ticket) => ticket.projectId === project.workbenchProject && !hasExternalProvenance(ticket, await authCutover()),
     manta: createManta({
@@ -1675,7 +1675,7 @@ function buildResourceGuard(config: AppConfig, supervisor: Supervisor, extraRoot
     },
     roots: () => [...supervisor.commandRoots(), ...extraRoots.values()],
     coordUids: users.map((user) => user.uid),
-    countedUids: [config.releaseTestUser, config.releaseUser].filter((user): user is CoordUser => user !== undefined).map((user) => user.uid),
+    countedUids: [config.releaseTestUser, config.releaseUser, config.releaseUploadUser].filter((user): user is CoordUser => user !== undefined).map((user) => user.uid),
     selfPid: process.pid,
     notify: async (pid, uid, message) => {
       const exec = execs.get(uid) ?? ownExec;

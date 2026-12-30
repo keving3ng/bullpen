@@ -2,6 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { isReviewedRelease } from '../config.js';
 import type { AppConfig, ProjectConfig } from '../config.js';
 import type { WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
+import { settledHead } from '../release/reviewed-store.js';
 import { isShipped, latestLiveRelease } from '../release/store.js';
 import type { EventKind } from '../store/events.js';
 import { activeHold } from '../store/holds.js';
@@ -120,7 +121,10 @@ export class LiveDelivery {
       const ticket = await run.wb.getTicket(run.ticketId);
       if (this.host.isHeldInWorkbench(ticket) || activeHold(this.host.db, run.ticketId, this.host.now()) !== undefined) return decision;
       if (isReviewedRelease(run.project)) {
-        return (await this.commitOnMain(run.project, commit)) ? { ...decision, mergedCommit: commit, releaseWait: commit } : { kind: 'blocked', cause: 'verification', reason: `The run's commit could not be found on main, so no release will carry it. Push it to main first.\nDetails: commit ${commit}` };
+        if (!(await this.commitOnMain(run.project, commit))) return { kind: 'blocked', cause: 'verification', reason: `The run's commit could not be found on main, so no release will carry it. Push it to main first.\nDetails: commit ${commit}` };
+        const settled = settledHead(this.host.db, run.project.name);
+        const isLive = settled !== undefined && (await this.host.changesOnMain(run.project, settled, commit)).length === 0;
+        return isLive ? reviewOfLiveWork(decision, commit) : { ...decision, mergedCommit: commit, releaseWait: commit };
       }
       if (isShipped(this.host.db, run.ticketId, commit)) return reviewOfLiveWork(decision, commit);
       const live = latestLiveRelease(this.host.db)?.head;

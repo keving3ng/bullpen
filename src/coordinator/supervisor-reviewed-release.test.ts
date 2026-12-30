@@ -11,7 +11,7 @@ function releaseWait(patch: Record<string, unknown> | undefined): unknown {
 }
 
 test('a run on a reviewed-release service gets no deploy credential, even with a stored token, and waits for the release instead of closing', async () => {
-  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: PUSHED, overpourReviewedRelease: 'proven' });
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: PUSHED, overpourReviewedRelease: 'proven', gitResult: mainListing([MERGED]) });
   await dispatchAndWait(h);
   assert.equal(h.spawns[0]?.kegTokenValue, '');
   const prompt = h.spawns[0]?.args[1] ?? '';
@@ -48,4 +48,13 @@ test('BULLPEN-720: a commit the run names but never pushed to main does not leav
   const blocker = patches(h).at(-1)?.['blocker'] as { cause: string; reason: string } | undefined;
   assert.equal(blocker?.cause, 'verification');
   assert.match(blocker?.reason ?? '', /could not be found on main/);
+});
+
+test('BULLPEN-720: a commit Bullpen had already released when the run ended goes to Leon instead of waiting for a release', async () => {
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: PUSHED, overpourReviewedRelease: 'proven', gitResult: mainListing([MERGED]) });
+  h.db.prepare("INSERT INTO events (ts, actor, kind, project, payload) VALUES ('2026-12-28', 'release', 'deploy', 'overpour', ?)").run(JSON.stringify({ stage: 'reviewed_release', state: 'recorded', head: MERGED }));
+  await dispatchAndWait(h);
+  const blocker = patches(h).at(-1)?.['blocker'] as { cause: string; reason: string } | undefined;
+  assert.equal(blocker?.cause, 'verification');
+  assert.match(blocker?.reason ?? '', /already live/);
 });

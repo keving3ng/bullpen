@@ -63,6 +63,8 @@ RUN groupadd -g 1009 coordrel \
  && useradd -u 1009 -g 1009 -M -d /nonexistent -s /usr/sbin/nologin coordrel
 RUN groupadd -g 1010 releaser \
  && useradd -u 1010 -g 1010 -M -d /nonexistent -s /usr/sbin/nologin releaser
+RUN groupadd -g 1011 uploader \
+ && useradd -u 1011 -g 1011 -M -d /nonexistent -s /usr/sbin/nologin uploader
 
 WORKDIR /app
 COPY --from=test-user /tmp/tests-passed /tmp/tests-passed
@@ -83,6 +85,7 @@ ENV BULLPEN_CHATGPT_GIT_UID=1007 BULLPEN_CHATGPT_GIT_GID=1007
 ENV BULLPEN_JOB_UID=1008 BULLPEN_JOB_GID=1008
 ENV BULLPEN_RELEASE_TEST_UID=1009 BULLPEN_RELEASE_TEST_GID=1009
 ENV BULLPEN_RELEASE_UID=1010 BULLPEN_RELEASE_GID=1010
+ENV BULLPEN_RELEASE_UPLOAD_UID=1011 BULLPEN_RELEASE_UPLOAD_GID=1011
 VOLUME /data
 EXPOSE 8410
 ENTRYPOINT ["/usr/bin/tini", "--"]
