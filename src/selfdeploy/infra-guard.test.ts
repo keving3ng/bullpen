@@ -46,6 +46,12 @@ test('BULLPEN-649: the guard files and any source line that handles the infra to
     ['the submission path spelled out', 'src/web/ship.ts', 'const path = `${base}/self-deploys`;', ['src/web/ship.ts']],
     ['a raw fetch in the release code', 'src/release/ship.ts', 'await fetch(url, init);', ['src/release/ship.ts']],
     ['a raw fetch handed on in self-deploy', 'src/selfdeploy/ship.ts', '  fetch: globalThis.fetch,', ['src/selfdeploy/ship.ts']],
+    ['INFRA-424: the signer', 'src/selfdeploy/reviewer-attestation.ts', 'a', ['src/selfdeploy/reviewer-attestation.ts']],
+    ['INFRA-424: the vault reader', 'src/secrets.ts', 'a', ['src/secrets.ts']],
+    ['INFRA-424: a new reader of the reviewer key', 'src/leon/key.ts', 'await secrets.getReviewerKey();', ['src/leon/key.ts']],
+    ['INFRA-424: a new signer', 'src/leon/sign.ts', 'signAttestation(key, reviewed, at)', ['src/leon/sign.ts']],
+    ['INFRA-424: the attester wiring', 'src/app.ts', 'attest: createReviewerAttester({', ['src/app.ts']],
+    ['INFRA-424: the key path spelled out', 'src/web/key.ts', "read('infra/keg-reviewer/key')", ['src/web/key.ts']],
     ['a passed-in fetch and a git fetch', 'src/release/plain.ts', "await deps.fetch(url); await git(['fetch', remote]);", []],
     ['an ordinary change', 'src/plain.ts', 'const x = 1;', []],
     ['a test that names the token', 'src/plain.test.ts', 'branchToken', []],
@@ -59,7 +65,7 @@ test('BULLPEN-649: the guard files and any source line that handles the infra to
   }
 });
 
-test('BULLPEN-649: a passed release that changes the guard, or cannot be compared, is sent to Keg as objected; others are untouched', async (t) => {
+test('BULLPEN-649, INFRA-424: a passed release that changes the guard, or cannot be compared, is sent to Keg as objected with no attestation; others are untouched', async (t) => {
   const { root, git, commit } = repo();
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const live = commit({ 'src/a.ts': 'a\n' });
@@ -79,10 +85,11 @@ test('BULLPEN-649: a passed release that changes the guard, or cannot be compare
     ['Keg cannot be asked', ordinary, async () => Promise.reject(new Error('down')), 'objected'],
   ];
   for (const [label, commitSha, liveCommits, verdict] of cases) {
-    const body = JSON.stringify({ commit_sha: commitSha, reviewer_verdict: 'pass', reviewer_summary: 'reviewer: no findings' });
+    const body = JSON.stringify({ commit_sha: commitSha, reviewer_verdict: 'pass', reviewer_summary: 'reviewer: no findings', reviewer_attestation: { verdict: 'pass' } });
     await holdForInfraGuard(keg, git, liveCommits)('http://keg.test/x', { method: 'POST', body });
     const got = JSON.parse(sent.at(-1) ?? '{}') as Record<string, string>;
     assert.equal(got['reviewer_verdict'], verdict, label);
+    assert.equal('reviewer_attestation' in got, verdict === 'pass', label);
     assert.match(String(got['reviewer_summary']), verdict === 'pass' ? /^reviewer: no findings$/ : /^needs Kevin: it /, label);
   }
   const guard = holdForInfraGuard(keg, git, async () => [live]);

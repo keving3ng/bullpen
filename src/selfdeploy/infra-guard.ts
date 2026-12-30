@@ -25,8 +25,11 @@ const GUARD_FILES: ReadonlySet<string> = new Set([
   'src/selfdeploy/infra-guard.ts',
   'src/selfdeploy/process.ts',
   'src/selfdeploy/submit.ts',
+  'src/selfdeploy/reviewer-attestation.ts',
+  'src/secrets.ts',
 ]);
 const TOKEN_LINE = 'github-token-infra-branches|INFRA_BRANCH_TOKEN_SECRET|branchToken|deniedPaths|guardedPush';
+const REVIEWER_KEY_LINE = 'getReviewerKey|signAttestation|createReviewerAttester|keg-reviewer|reviewer_attestation|REVIEWER_KEY';
 const SENDER_LINE = 'submitSelfDeploy|submitOrRefuse|createKegRequester|/self-deploys|SELF_DEPLOYS_(LIST_)?PATH';
 const RAW_FETCH_LINE = `(^|[^.A-Za-z_'"/-])fetch([^A-Za-z_'"]|$)|globalThis\\.fetch`;
 const RELEASE_PATHS = ['--', 'src/selfdeploy', 'src/release', ':(exclude)*.test.ts'];
@@ -41,7 +44,7 @@ export async function infraGuardChanges(git: GitRunner, live: string, commit: st
   const changed = await namesIn(git, [...CHANGED_NAMES, live, commit]);
   const linesMatching = (pattern: string, paths: string[]): Promise<string[]> => namesIn(git, [...CHANGED_NAMES, `-G${pattern}`, live, commit, ...paths]);
   const guarded = changed.filter((path) => GUARD_FILES.has(path));
-  const sensitiveLines = await linesMatching(`${TOKEN_LINE}|${SENDER_LINE}`, SOURCE_PATHS);
+  const sensitiveLines = await linesMatching(`${TOKEN_LINE}|${SENDER_LINE}|${REVIEWER_KEY_LINE}`, SOURCE_PATHS);
   const rawFetches = await linesMatching(RAW_FETCH_LINE, RELEASE_PATHS);
   return [...new Set([...guarded, ...sensitiveLines, ...rawFetches])];
 }
@@ -52,13 +55,13 @@ async function holdReason(git: GitRunner, liveCommits: LiveCommits, commit: stri
   try {
     const known = await liveCommits();
     const bases = [...new Set(known.filter((base) => base !== undefined))];
-    if (bases.length === 0 || known.includes(undefined)) return 'it cannot tell what is live, so it cannot see whether the code that protects the infra token changed';
+    if (bases.length === 0 || known.includes(undefined)) return 'it cannot tell what is live, so it cannot see whether the code that protects the infra token or the reviewer key changed';
     const changes: string[] = [];
     for (const base of bases) changes.push(...(await infraGuardChanges(git, base, commit)));
     const guarded = [...new Set(changes)];
-    return guarded.length === 0 ? undefined : `it changes the code that protects the infra token: ${guarded.join(', ')}`;
+    return guarded.length === 0 ? undefined : `it changes the code that protects the infra token or the reviewer key: ${guarded.join(', ')}`;
   } catch (error) {
-    return `it could not check the code that protects the infra token (${errorMessage(error)})`;
+    return `it could not check the code that protects the infra token or the reviewer key (${errorMessage(error)})`;
   }
 }
 
@@ -83,6 +86,6 @@ export function holdForInfraGuard(send: typeof fetch, git: GitRunner, liveCommit
     const reason = body === undefined ? undefined : await holdReason(git, liveCommits, String(body['commit_sha']));
     if (body === undefined || reason === undefined) return send(input, init);
     const summary = `needs Kevin: ${reason}. ${String(body['reviewer_summary'])}`.slice(0, MAX_REVIEWER_SUMMARY_CHARS);
-    return send(input, { ...init, body: JSON.stringify({ ...body, reviewer_verdict: 'objected', reviewer_summary: summary }) });
+    return send(input, { ...init, body: JSON.stringify({ ...body, reviewer_verdict: 'objected', reviewer_summary: summary, reviewer_attestation: undefined }) });
   };
 }

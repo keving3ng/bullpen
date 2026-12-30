@@ -581,7 +581,7 @@ Flow for a bullpen ticket:
 **Reviewer attestation (INFRA-424).** A `pass` or `minor_only` release also carries `reviewer_attestation`
 (`src/selfdeploy/reviewer-attestation.ts`; Keg's half is "Reviewer attestation" in jonas-config's
 `services/keg-config/SELF-DEPLOY.md`), signed with `kv/infra/keg-reviewer/key`, field `value`. An `objected` release is
-not signed.
+not signed, and one the guard below turns into `objected` as it is sent has its attestation removed.
 
 The review process (`src/release/live-deploy-child.ts`) never holds the key or a vault login. It asks the root Bullpen
 process that started it, over the fork's IPC channel, to sign the commit and verdict it is about to submit, and gets
@@ -1102,8 +1102,8 @@ blocked twice on BULLPEN-x", event `release_blocker_filed`), instead of waiting 
 ### Kevin's approval: the high-risk list (BULLPEN-201)
 
 Bullpen asks for Kevin's approval in two cases. The first: a release changes the code that protects the infra token
-(BULLPEN-649). `src/selfdeploy/infra-guard.ts` lists the guard files; a changed source line that names the infra
-token, `deniedPaths` or `guardedPush` counts too, and so does a changed source line that names a release sender or the
+or the reviewer key (BULLPEN-649, INFRA-424). `src/selfdeploy/infra-guard.ts` lists the guard files; a changed source line that names the infra
+token, `deniedPaths`, `guardedPush` or the reviewer key and its signing counts too, and so does a changed source line that names a release sender or the
 self-deploys path, or a changed line under `src/selfdeploy/` or `src/release/` that uses the global `fetch`. The live Bullpen checks this as it submits to Keg, so a release cannot
 remove the rule for itself. It compares with both Keg's newest release and the last update that
 succeeded, and holds if it does not know both or cannot ask. The second: the reviewer marks the release `needs_kevin` with a reason, because the
