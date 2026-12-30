@@ -1,5 +1,5 @@
 import { isRecord } from '../errors.js';
-import { finishOf, statusSetBy } from './finish.js';
+import { AUTO_DONE, finishOf, statusSetBy } from './finish.js';
 import type { Finish } from './finish.js';
 import type { DoneTask, TaskEvent } from './records.js';
 import { secondsWaitingOnKevin } from './waiting.js';
@@ -8,6 +8,7 @@ const IMPORT_LABELS = new Set(['imported', 'historical']);
 const NOT_A_CHANGE_TYPES = new Set(['research', 'proposal']);
 const AUDIT_TITLE = /^read-only working-tree audit/i;
 const COORDINATOR_PREFIX = 'bullpen-coord-';
+const RELEASE_AGENT = 'bullpen-release';
 const SECONDS_PER_HOUR = 3_600;
 const MS_PER_SECOND = 1_000;
 const SAME_WRITE_SECONDS = 1;
@@ -60,10 +61,14 @@ function reworkOf(events: TaskEvent[]): Known<boolean> {
   return failed ? UNKNOWN : false;
 }
 
+function closedByRelease(event: TaskEvent): boolean {
+  return event.kind === AUTO_DONE && event.actor === RELEASE_AGENT;
+}
+
 function claudeCost(ticket: string, events: TaskEvent[], records: BullpenRecords): Known<number> {
   const costs = records.runCosts.get(ticket) ?? [];
   const workedElsewhere = events.some(
-    (event) => (event.kind.startsWith('claim') || statusSetBy(event) === 'done') && !event.actor.startsWith(COORDINATOR_PREFIX),
+    (event) => (event.kind.startsWith('claim') || statusSetBy(event) === 'done') && !event.actor.startsWith(COORDINATOR_PREFIX) && !closedByRelease(event),
   );
   if (costs.length === 0 || workedElsewhere) return UNKNOWN;
   let total = 0;

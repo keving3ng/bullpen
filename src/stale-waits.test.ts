@@ -61,6 +61,7 @@ test('BULLPEN-353: a block is dated from the ticket event that started the curre
     ['a blocker edit or an expiry check keeps the date', [...blockedAt(8), event('updated', { blocker: {} }, 5), event('block_expired', { to: 'blocked' }, 3), event('comment', 'status: ready', 2)], 8],
     ['claimed and released to blocked', [...blockedAt(9), event('claim_resumed', 'claim', 6), event('release', { status: 'blocked' }, 2)], 2],
     ['dependencies released, then blocked', [...blockedAt(9), event('dependencies_released', { from: 'blocked', to: 'ready' }, 6), event('updated', { status: 'blocked' }, 1)], 1],
+    ['BULLPEN-773: closed by Workbench, then reopened as blocked', [...blockedAt(9), event('auto_done', { via: 'confirmed_release' }, 6), event('updated', { status: 'blocked' }, 1)], 1],
     ['created blocked', [event('created', { status: 'blocked' }, 7)], 7],
     ['results came due', [event('results_due', { from: 'waiting_for_results', to: 'blocked' }, 3)], 3],
     ['the last recorded state is not blocked', [...blockedAt(9), event('release', 'gave up', 2)], undefined],

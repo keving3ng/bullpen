@@ -2,8 +2,10 @@ import type { TaskEvent } from './records.js';
 
 const STATUS_KINDS = new Set(['created', 'updated']);
 const REVIEW_DECIDED = 'review_decided';
+export const AUTO_DONE = 'auto_done';
 
 export function statusSetBy(event: TaskEvent): string | undefined {
+  if (event.kind === AUTO_DONE) return 'done';
   const value = event.kind === REVIEW_DECIDED ? event.data['to'] : STATUS_KINDS.has(event.kind) ? event.data['status'] : undefined;
   return typeof value === 'string' ? value : undefined;
 }

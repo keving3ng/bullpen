@@ -1,7 +1,7 @@
 import { AWAITING_RELEASE_ACTION } from '../coordinator/finalize.js';
 import { APPROVAL_WAIT_MARKER } from '../coordinator/self-deploy-record.js';
 import { isRecord } from '../errors.js';
-import { statusSetBy } from './finish.js';
+import { AUTO_DONE, statusSetBy } from './finish.js';
 import type { TaskEvent } from './records.js';
 import { rounded, UNKNOWN } from './shipped.js';
 import type { Known } from './shipped.js';
@@ -45,6 +45,7 @@ const CLAIM_KINDS = new Set(['claim', 'claim_resumed', 'claim_recovered', 'claim
 const OPERATOR_RELEASE_ACTION = /^Operator: (?:prepare .* release approval|release Workbench \S+ through Manta once its tests and an independent review pass(?:, then record the live release [^;]*)?(?:; ask Kevin first if .*)?)$/;
 const HEALTHY = /\bwatch passed\b|\bHTTP 2\d\d\b/i;
 const KEG_RELEASE_PROOF = /\bKeg release \S+/;
+const CONFIRMED_RELEASE = 'confirmed_release';
 const EVIDENCE_MARKER = '\n\nEvidence: ';
 const FINISHED: ReadonlySet<Stage> = new Set(['implemented_verified', 'waiting_for_release', 'live']);
 
@@ -94,6 +95,13 @@ interface Position {
   blocker: unknown;
 }
 
+function stageAfterAutoDone(position: Position, event: TaskEvent): Stage | false {
+  if (position.status === 'done') return false;
+  const metReleaseWait = position.status === 'blocked' && waitsOnRelease(position.blocker);
+  position.status = 'done';
+  return metReleaseWait || event.data['via'] === CONFIRMED_RELEASE ? 'live' : 'implemented_verified';
+}
+
 function stageAfter(position: Position, event: TaskEvent): Stage | undefined | false {
   if (CLAIM_KINDS.has(event.kind)) {
     position.status = 'in_progress';
@@ -103,6 +111,7 @@ function stageAfter(position: Position, event: TaskEvent): Stage | undefined | f
     position.status = 'ready';
     return 'queued';
   }
+  if (event.kind === AUTO_DONE) return stageAfterAutoDone(position, event);
   const set = statusSetBy(event);
   const hasBlocker = 'blocker' in event.data;
   if (set === undefined && !hasBlocker) return false;

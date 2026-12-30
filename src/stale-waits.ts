@@ -2,6 +2,7 @@ import type { ProjectConfig } from './config.js';
 import type { TaskListStatus, TicketBlocker, WorkbenchTaskDetail } from './clients/workbench.js';
 import type { TicketEvent, TicketEventReader } from './clients/workbench-events.js';
 import { errorMessage, isRecord } from './errors.js';
+import { AUTO_DONE } from './history/finish.js';
 
 export const STALE_WAIT_DAYS = 3;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -25,6 +26,7 @@ function bodyOf(event: TicketEvent): Record<string, unknown> {
 
 function statusAfter(event: TicketEvent, status: string): string {
   if (CLAIM_KINDS.has(event.kind)) return 'in_progress';
+  if (event.kind === AUTO_DONE) return 'done';
   if (!STATUS_KINDS.has(event.kind)) return status;
   const body = bodyOf(event);
   const next = body['status'] ?? body['to'];

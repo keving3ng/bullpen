@@ -192,3 +192,31 @@ test('BULLPEN-267: ticket timelines give stage counts and median waits, each tic
   const reviewed = await build([{ id: 'A-7', steps: [CREATED, CLAIM, [3, 'updated', { status: 'review' }, COORDINATOR], [20, 'review_decided', { to: 'done' }, 'kevin']] }]);
   assert.equal(reviewed.flow.windows[0]?.implementation_hours.value, 2, 'implemented at the hand-in, not at the approval');
 });
+
+test('BULLPEN-773: a ticket Workbench closes by itself counts as shipped at that moment and no longer waits', async () => {
+  const waits = { status: 'blocked', blocker: { cause: 'release', reason: 'PRIVATE', resolution: { owner: 'agent', action: 'ships with next self-deploy', condition: { kind: 'finished_live' } } } };
+  const leon = { status: 'blocked', blocker: { cause: 'verification', reason: 'PRIVATE', resolution: { owner: 'agent', action: 'Leon reviews' } } };
+  const autoDone = (via: string, actor = 'bullpen-release'): Step => [6, 'auto_done', { note: 'auto-done: verified', via }, actor];
+  const waiting: Step[] = [CREATED, CLAIM, [2, 'updated', waits, COORDINATOR]];
+  const liveResult = { result: `PRIVATE\n\nEvidence: ${JSON.stringify({ release_id: 'rel-1', health: 'watch passed' })}` };
+  const inReview: Step = [3, 'updated', { status: 'review' }, COORDINATOR];
+  const cases: [name: string, steps: Step[], stage: 'live' | 'implemented_verified', kevin: number | 'unknown', cost: number | 'unknown'][] = [
+    ['confirmed release', [...waiting, autoDone('confirmed_release')], 'live', 0, 2],
+    ['confirmed release of a ticket left for Leon', [CREATED, CLAIM, [2, 'updated', leon, COORDINATOR], autoDone('confirmed_release')], 'live', 'unknown', 2],
+    ['met release wait', [...waiting, autoDone('another_path')], 'live', 0, 2],
+    ['met release wait, recorded by hand', [...waiting, autoDone('another_path', 'claude-mac')], 'live', 0, 'unknown'],
+    ['met release wait found when re-checking reviews', [...waiting, inReview, autoDone('another_path')], 'implemented_verified', 'unknown', 2],
+    ['submitted proposal', [CREATED, CLAIM, inReview, autoDone('proposal_review', COORDINATOR)], 'implemented_verified', 'unknown', 2],
+    ['note after a close already on record as live', [CREATED, CLAIM, done(6, liveResult), autoDone('submit', COORDINATOR)], 'live', 0, 2],
+  ];
+  for (const [name, steps, stage, kevin, cost] of cases) {
+    const feed = await build([{ id: 'A-1', steps }], [['A-1', 2]]);
+    const [change] = changesOf(feed);
+    assert.deepEqual([change?.shipped_at, change?.waiting_on_kevin_hours, change?.claude_cost_usd], [new Date((START + 6 * HOUR) * 1_000).toISOString(), kevin, cost], name);
+    const counts = { queued: 0, active: 0, implemented_verified: 0, waiting_for_release: 0, live: 0, external: 0 };
+    assert.deepEqual(feed.flow.now, { ...counts, [stage]: 1 }, name);
+    assert.equal(feed.flow.windows[0]?.entered.implemented_verified, stage === 'live' ? 0 : 1, name);
+  }
+  const reopened = await build([{ id: 'A-1', steps: [...waiting, autoDone('confirmed_release'), [7, 'updated', { status: 'ready' }]] }]);
+  assert.deepEqual([changesOf(reopened), reopened.flow.now.queued], [[], 1], 'reopened after the close');
+});
