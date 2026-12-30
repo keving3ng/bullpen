@@ -6,6 +6,7 @@ import type { TicketState, WorkbenchClient } from './clients/workbench.js';
 import { applyDecisionToWorkbench } from './coordinator/finalize.js';
 import { placeHold } from './holds.js';
 import { OUTAGE_RETRY_BACKOFF_MS, outageOf, outageReason, outageRetryRefusal, recordOutageFailure, retryOutageFailures } from './outage-retry.js';
+import type { OutageService } from './outage-retry.js';
 
 const OUTAGE_NOW = new Date('2026-12-18T15:00:00Z');
 const FAILED_AT = new Date(OUTAGE_NOW.getTime() - OUTAGE_RETRY_BACKOFF_MS);
@@ -140,16 +141,16 @@ test('BULLPEN-238: a health check that throws counts as down and never stops the
   const redactor = new Redactor();
   const states = new Map<string, TicketState>();
   const updates: string[] = [];
-  for (const [ticket, service] of [['BULLPEN-5', 'vault'], ['BULLPEN-6', 'GitHub']] as const) {
+  for (const [ticket, service] of [['BULLPEN-5', 'vault'], ['BULLPEN-6', 'GitHub'], ['BULLPEN-7', 'Manta']] as const) {
     states.set(ticket, {
       ticket: { id: ticket, projectId: 'bullpen', status: 'blocked', labels: [], version: 1 } as unknown as TicketState['ticket'],
-      blocker: { cause: 'access_environment', reason: `Bullpen could not start the coordinator. ${outageReason(service === 'vault' ? 'vault' : 'GitHub')}`, resolutionOwner: 'user' },
+      blocker: { cause: 'access_environment', reason: `Bullpen could not start the coordinator. ${outageReason(service)}`, resolutionOwner: 'user' },
     });
-    recordOutageFailure(db, redactor, { project: 'bullpen', ticket, runId: `run-${ticket}`, service: service === 'vault' ? 'vault' : 'GitHub', failedAt: FAILED_AT });
+    recordOutageFailure(db, redactor, { project: 'bullpen', ticket, runId: `run-${ticket}`, service, failedAt: FAILED_AT });
   }
   const deps = {
     db, redactor, now: () => OUTAGE_NOW, isProtectedTicket: () => false,
-    healthy: async (service: 'vault' | 'GitHub') => {
+    healthy: async (service: OutageService) => {
       if (service === 'vault') throw new TypeError('Invalid URL: baoAddr is unset');
       return true;
     },
@@ -161,8 +162,8 @@ test('BULLPEN-238: a health check that throws counts as down and never stops the
       },
     },
   };
-  assert.deepEqual(await retryOutageFailures(deps), ['BULLPEN-6'], 'the GitHub ticket still moves back to Ready');
-  assert.deepEqual(updates, ['BULLPEN-6'], 'the vault ticket stays blocked while its health check throws');
+  assert.deepEqual(await retryOutageFailures(deps), ['BULLPEN-6', 'BULLPEN-7'], 'the GitHub ticket, and (BULLPEN-806) the Manta one, still move back to Ready');
+  assert.deepEqual(updates, ['BULLPEN-6', 'BULLPEN-7'], 'the vault ticket stays blocked while its health check throws');
 });
 
 test('BULLPEN-239: a long setup error whose blocker reason Workbench caps or redacts still leaves the ticket retried', async () => {

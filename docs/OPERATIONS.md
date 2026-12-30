@@ -1447,10 +1447,12 @@ for a one-hour GitHub App token for that project's repository, and writes it, as
 `run/<run-id>/github-token` (0600). git reads that file through a credential helper on every call, and a `gh` shim in
 `run/<run-id>/bin`, first on the run's `PATH`, sets `GH_TOKEN` from it. Bullpen writes a new token about every 30
 minutes while the coordinator runs; a failed refresh logs an `error` event (`github_token_refresh`) and is retried
-every minute. A Bullpen restart ends local runs, so a requeued ticket gets a new token. A token is not revoked when
+every minute, except a 403 or 404 refusal, which logs one event and ends refreshing for that run. A Bullpen restart ends local runs, so a requeued ticket gets a new token. A token is not revoked when
 its run ends; it expires within the hour.
 
-If the first token cannot be had, the ticket is blocked with the cause. The run never falls back to the stored token.
+If the first token cannot be had, the ticket is blocked with the cause. When Manta was unreachable or answered 5xx, the
+outage retry moves the ticket back to Ready once Manta answers (at most twice a day). The run never falls back to the
+stored token.
 
 Bullpen's own git and API calls (seeding, delivery, pull request watch, release, probes) still use the stored token.
 

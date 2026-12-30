@@ -116,6 +116,7 @@ import { lessonSection } from '../lessons/prompt.js';
 import { lessonsFor } from '../lessons/store.js';
 import { githubAuthReason, GithubCredentialError, isGithubAuthFailure, prototypeRepoCredential, recordGithubAuthFailure } from './credential-pause.js';
 import { outageOf, recordOutageFailure } from '../outage-retry.js';
+import type { OutageService } from '../outage-retry.js';
 import { fileCheckTicketIfRecurring, isCheckFix, missingCheckNote, ticketWasBlockedBefore } from './check-loop.js';
 import { markHandoff } from '../handoffs.js';
 import type { HandoffNote } from './result.js';
@@ -1694,17 +1695,18 @@ export class Supervisor {
 
   private setupFailure(run: ActiveRun, error: unknown): Decision {
     const message = errorMessage(error);
-    if (error instanceof RunTokenError) return { kind: 'setup_failed', message: this.deps.redactor.redact(message) };
-    if (!isGithubAuthFailure(message)) {
-      const outage = outageOf(message);
-      if (outage === undefined) return { kind: 'setup_failed', message: this.deps.redactor.redact(message) };
-      recordOutageFailure(this.deps.db, this.deps.redactor, { project: run.project.name, ticket: run.ticketId, runId: run.runId, service: outage, failedAt: this.deps.now() });
-      return { kind: 'setup_failed', message: this.deps.redactor.redact(message), outage };
-    }
+    if (error instanceof RunTokenError) return this.setupFailed(run, message, error.outage);
+    if (!isGithubAuthFailure(message)) return this.setupFailed(run, message, outageOf(message));
     const fallback = run.project.prototype === undefined ? githubTokenSecretOf(run.project) : prototypeRepoCredential(run.project.prototype);
     const secretName = error instanceof GithubCredentialError ? error.secret : fallback;
     recordGithubAuthFailure(this.deps.db, this.deps.redactor, this.deps.now(), { project: run.project.name, ticket: run.ticketId, secretName });
     return { kind: 'requeued', reason: githubAuthReason(secretName) };
+  }
+
+  private setupFailed(run: ActiveRun, message: string, outage: OutageService | undefined): Decision {
+    if (outage === undefined) return { kind: 'setup_failed', message: this.deps.redactor.redact(message) };
+    recordOutageFailure(this.deps.db, this.deps.redactor, { project: run.project.name, ticket: run.ticketId, runId: run.runId, service: outage, failedAt: this.deps.now() });
+    return { kind: 'setup_failed', message: this.deps.redactor.redact(message), outage };
   }
 
   private skipPausedProject(run: ActiveRun): false {
@@ -1785,7 +1787,7 @@ export class Supervisor {
       decision = error instanceof ContainerHeldError ? heldDecision(run.termination, error) : run.termination ?? this.setupFailure(run, error);
     } finally {
       clearTimeout(run.deadlineTimer);
-      await run.runToken?.stop();
+      run.runToken?.end();
     }
     return (await run.lease.settledLost()) ? { kind: 'lost_claim' } : decision;
   }
@@ -2678,7 +2680,6 @@ export class Supervisor {
   }
 
   private async runTokenFor(run: ActiveRun): Promise<RunToken | undefined> {
-    await run.runToken?.stop();
     const { name } = run.project;
     if (this.deps.config.appTokenProjects?.includes(name) !== true) return undefined;
     if (run.slotUid === undefined) throw new RunTokenError(`${name} is in BULLPEN_APP_TOKEN_PROJECTS, but this run has no slot user`);
@@ -2690,9 +2691,14 @@ export class Supervisor {
       mint: () => this.mintRepoToken(name),
       now: this.deps.now,
       sleep: this.deps.runTokenSleep ?? sleepUnlessAborted,
-      onRefreshFailure: (message) => this.runEvent(run, 'error', { runId: run.runId, stage: 'github_token_refresh', message }),
+      onRefreshFailure: (message) => this.keepRunState(run, () => this.runEvent(run, 'error', { runId: run.runId, stage: 'github_token_refresh', message })),
     });
     return run.runToken;
+  }
+
+  private async settleRunToken(run: ActiveRun): Promise<void> {
+    if (run.runToken === undefined || (await run.runToken.settled())) return;
+    this.runEvent(run, 'error', { runId: run.runId, stage: 'github_token_refresh', message: 'the GitHub token writer did not end after its slot was killed; cleaning up without it' });
   }
 
   private async mintRepoToken(project: string): Promise<RepoToken> {
@@ -3271,6 +3277,7 @@ export class Supervisor {
     this.deps.liveCheck?.discard(run.runId);
     await this.killCoordProcessesIfOnlyRun(run.runId);
     await this.killSlot(run.project.name, run.slotUid);
+    await this.settleRunToken(run);
     if (decision.kind === 'shutdown') this.selfDeploys.captureRecord(this.selfDeployRunOf(run));
     await this.removeRunDirOf(run.runId, context, run.slotUid, [this.execFor(run)]);
     if (decision.kind === 'shutdown') {
@@ -3422,6 +3429,7 @@ export class Supervisor {
     this.workspace.unlinkIfPresent(run.paths.kegTokenFile, context);
     await this.killCoordProcessesIfOnlyRun(run.runId);
     await this.killSlot(run.project.name, run.slotUid);
+    await this.settleRunToken(run);
     await this.removeRunDirOf(run.runId, context, run.slotUid, [this.execFor(run)]);
     await this.shareSlotMemory(run.slotUid);
     await this.pruneMemory(run);

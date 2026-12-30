@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import {
   chmodSync,
+  mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
@@ -200,22 +201,80 @@ test('BULLPEN-806: two listed projectsâ€™ runs each get only their own projectâ€
   assert.deepEqual(Object.fromEntries(held), Object.fromEntries(minted));
 });
 
-test('BULLPEN-806: a failed mint blocks the ticket with its cause and starts no run on the shared token', async () => {
+test('BULLPEN-806: a failed first mint blocks with its cause, and only a transient Manta failure is queued for the outage retry', async () => {
+  const cases: [KegError, string, boolean][] = [
+    [new KegError('no app on this repo', 403, 'app_not_installed'), 'no app on this repo (HTTP 403, app_not_installed)', false],
+    [new KegError('keg HTTP 503', 503), 'keg HTTP 503 (HTTP 503)', true],
+    [new KegError('keg unreachable: POST /api/run-repo-tokens: fetch failed', 0), 'fetch failed (HTTP 0)', true],
+  ];
+  for (const [error, cause, isOutage] of cases) {
+    const h = slotHarness({ appTokenProjects: ['overpour'], repoTokenError: () => error });
+    await dispatchAndWait(h);
+    assert.equal(h.spawns.length, 0, cause);
+    const update = JSON.stringify(h.wbCalls.filter((call) => call.method === 'updateTicket'));
+    assert.match(update, /"status":"blocked"/, cause);
+    assert.equal(update.includes('could not get a one-hour repository token for overpour from Manta: '), true, cause);
+    assert.equal(update.includes(cause), true, cause);
+    assert.equal(update.includes('Manta was down; Bullpen moves the ticket back to Ready'), isOutage, cause);
+    const queued = h.events().filter((event) => event.kind === 'outage_retry').map((event) => (event.payload as { service?: unknown }).service);
+    assert.deepEqual(queued, isOutage ? ['Manta'] : [], cause);
+  }
+});
+
+test('BULLPEN-806: a refresh error whose event cannot be written neither crashes nor fails the run', async () => {
+  let waits = 0;
   const h = slotHarness({
     appTokenProjects: ['overpour'],
-    repoTokenError: () =>
-      new KegError('bad credentials for the app', 502, 'app_token_failed'),
+    delayMs: 1_000,
+    repoTokenError: (mint) => (mint === 2 ? new KegError('manta is down', 503) : undefined),
+    runTokenSleep: (_ms, signal) => {
+      waits += 1;
+      if (waits === 1) return Promise.resolve();
+      return new Promise((resolve) => { signal.addEventListener('abort', () => resolve(), { once: true }); });
+    },
   });
-  await dispatchAndWait(h);
-  assert.equal(h.spawns.length, 0);
-  const update = JSON.stringify(
-    h.wbCalls.filter((call) => call.method === 'updateTicket'),
-  );
-  assert.match(update, /"status":"blocked"/);
-  assert.match(
-    update,
-    /could not get a one-hour GitHub token for overpour from Manta: bad credentials for the app \(HTTP 502, app_token_failed\)/,
-  );
+  h.db.exec("CREATE TRIGGER refuse_refresh_event BEFORE INSERT ON events WHEN NEW.kind = 'error' AND NEW.payload LIKE '%token refresh failed%' AND NEW.payload NOT LIKE '%run_state%' BEGIN SELECT RAISE(FAIL, 'disk full'); END");
+  const runId = await dispatchAndWait(h);
+  assert.equal(h.runRow(runId)?.['status'], 'done');
+  assert.match(JSON.stringify(h.events()), /run state not saved: disk full/);
+});
+
+test('BULLPEN-806: a token writer that never ends does not hang the run: the slot is killed first, then the wait is bounded', { timeout: 15_000 }, async () => {
+  const order: string[] = [];
+  let waits = 0;
+  let tokenWrites = 0;
+  const h = slotHarness({
+    appTokenProjects: ['overpour'],
+    delayMs: 1_000,
+    onSpawn: () => { order.push('spawn'); },
+    slotRunners: () => ({
+      git: async (args) => {
+        if (args[0] === 'worktree' && args[1] === 'add') mkdirSync(args[args[2] === '--detach' ? 3 : 4] ?? '', { recursive: true });
+        return { code: 0, stdout: '', stderr: '' };
+      },
+      exec: async (args, cwd, input) => {
+        if (asCommand(args) === KILL_COMMAND) {
+          order.push('kill');
+          return { code: 0, stdout: '', stderr: '' };
+        }
+        if (args.some((arg) => arg.endsWith('/github-token')) && (tokenWrites += 1) > 1) return new Promise(() => undefined);
+        return createCoordExec(undefined)(args, cwd, input);
+      },
+    }),
+    runTokenSleep: (ms, signal) => {
+      waits += 1;
+      if (waits === 1) return Promise.resolve();
+      if (ms === 10_000) {
+        order.push('settle');
+        return Promise.resolve();
+      }
+      return new Promise((resolve) => { signal.addEventListener('abort', () => resolve(), { once: true }); });
+    },
+  });
+  const runId = await dispatchAndWait(h);
+  assert.equal(h.runRow(runId)?.['status'], 'done');
+  assert.equal(order.slice(order.indexOf('spawn') + 1, order.indexOf('settle')).includes('kill'), true, order.join(' '));
+  assert.match(JSON.stringify(h.events()), /the GitHub token writer did not end after its slot was killed/);
 });
 
 test('BULLPEN-806: a failed refresh is logged and retried, and refreshing stops when the run ends', async () => {
@@ -235,10 +294,10 @@ test('BULLPEN-806: a failed refresh is logged and retried, and refreshing stops 
   });
   await dispatchAndWait(h);
   assert.deepEqual(
-    waits.map((wait) => wait.ms),
+    waits.map((wait) => wait.ms).filter((ms) => ms !== 10_000),
     [30 * 60_000, 60_000],
   );
-  assert.equal(waits.at(-1)?.signal.aborted, true);
+  assert.equal(waits.find((wait) => wait.ms === 60_000)?.signal.aborted, true);
   assert.equal(h.repoTokenMints.length, 2);
   assert.match(
     JSON.stringify(h.events()),

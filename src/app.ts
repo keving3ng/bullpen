@@ -1556,7 +1556,10 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       polling.start();
       resending = runPendingResend(notifier, abort.signal, loopCrash('notice_resend'));
       staleAsks = runStaleAskSweep({ db, redactor, notifier, ticketState: (id) => leonWorkbench.getTicketState(id), now: () => new Date() }, abort.signal, loopCrash('stale_ask'));
-      const healthUrl = (service: OutageService): string => (service === 'GitHub' ? 'https://github.com/' : new URL('/v1/sys/health', config.baoAddr).href);
+      const healthUrl = (service: OutageService): string => {
+        if (service === 'Manta') return config.kegUrl;
+        return service === 'GitHub' ? 'https://github.com/' : new URL('/v1/sys/health', config.baoAddr).href;
+      };
       outageRetries = runOutageRetrySweep({ db, redactor, now: () => new Date(), healthy: (service) => httpReachable(healthUrl(service), deps.fetch), workbench: leonWorkbench, isProtectedTicket: (ticket) => protectedProjectOfTicket(ticket, config.projects) !== undefined }, abort.signal, loopCrash('outage_retry'));
       deployRetries = runDeployRetrySweep({ db, redactor, now: () => new Date(), projects: config.projects, isBarred: (project, ticket) => isBarredFromRedeploy(project, ticket, config.projects), workbench: leonWorkbench }, abort.signal, loopCrash('deploy_retry'));
       const probes = dependencyProbes({

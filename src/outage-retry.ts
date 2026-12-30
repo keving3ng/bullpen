@@ -7,7 +7,7 @@ import { appendEvent } from './store/events.js';
 import type { Redactor } from './store/redact.js';
 import { endedWait, offKevinListField } from './off-kevin-list.js';
 
-export type OutageService = 'GitHub' | 'vault';
+export type OutageService = 'GitHub' | 'vault' | 'Manta';
 
 export const OUTAGE_RETRY_MAX = 2;
 export const OUTAGE_RETRY_WINDOW_MS = 24 * 60 * 60_000;
@@ -27,8 +27,16 @@ export function outageOf(message: string): OutageService | undefined {
   return undefined;
 }
 
+function serviceName(service: OutageService): string {
+  return service === 'vault' ? 'the vault' : service;
+}
+
+function recordedService(value: unknown): OutageService {
+  return value === 'vault' || value === 'Manta' ? value : 'GitHub';
+}
+
 export function outageReason(service: OutageService): string {
-  return `${service === 'vault' ? 'the vault' : 'GitHub'} was down; Bullpen moves the ticket back to Ready once it answers again (at most ${OUTAGE_RETRY_MAX} times a day)`;
+  return `${serviceName(service)} was down; Bullpen moves the ticket back to Ready once it answers again (at most ${OUTAGE_RETRY_MAX} times a day)`;
 }
 
 export function recordOutageFailure(db: DatabaseSync, redactor: Redactor, failure: { project: string; ticket: string; runId: string; service: OutageService; failedAt: Date }): void {
@@ -60,7 +68,7 @@ function pendingRetries(db: DatabaseSync, now: Date): PendingRetry[] {
     const retries = retriesSince(db, ticket, since);
     if (retries >= OUTAGE_RETRY_MAX) return [];
     const failedAt = typeof payload['failedAt'] === 'string' ? new Date(payload['failedAt']) : undefined;
-    return [{ ticket, project: String(row['project'] ?? ''), service: payload['service'] === 'vault' ? 'vault' : 'GitHub', runId: String(payload['runId'] ?? ''), failedAt, retries }];
+    return [{ ticket, project: String(row['project'] ?? ''), service: recordedService(payload['service']), runId: String(payload['runId'] ?? ''), failedAt, retries }];
   });
 }
 
@@ -73,7 +81,7 @@ function isRetryDue(pending: PendingRetry, now: Date): boolean {
 export function outageRetryRefusal(db: DatabaseSync, ticket: string, now: Date): string | undefined {
   const pending = pendingRetries(db, now).find((each) => each.ticket === ticket.toUpperCase());
   if (pending === undefined) return undefined;
-  return `not sent: ${pending.ticket} failed only because ${pending.service === 'vault' ? 'the vault' : 'GitHub'} was down; Bullpen moves it back to Ready itself once that answers again, so do not ask Kevin whether to retry`;
+  return `not sent: ${pending.ticket} failed only because ${serviceName(pending.service)} was down; Bullpen moves it back to Ready itself once that answers again, so do not ask Kevin whether to retry`;
 }
 
 export interface OutageRetryDeps {
@@ -108,7 +116,7 @@ async function retryOne(deps: OutageRetryDeps, each: PendingRetry): Promise<bool
     settle(deps, each, 'skipped', { why: 'the ticket moved on' });
     return false;
   }
-  const ended = endedWait(deps.redactor, state, `The run failed only because ${each.service === 'vault' ? 'the vault' : 'GitHub'} was down, and it answers again.`);
+  const ended = endedWait(deps.redactor, state, `The run failed only because ${serviceName(each.service)} was down, and it answers again.`);
   await deps.workbench.updateTicket(each.ticket, state.ticket.version, { status: READY_STATUS, blocker: null, ...offKevinListField(ended) });
   const since = new Date(deps.now().getTime() - OUTAGE_RETRY_WINDOW_MS).toISOString();
   settle(deps, each, 'retried', { attempt: retriesSince(deps.db, each.ticket, since) + 1 });
