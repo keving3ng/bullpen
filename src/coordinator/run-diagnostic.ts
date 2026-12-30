@@ -59,7 +59,8 @@ export function recoverableWorkOf(saved: SaveUnpushedOutcome | undefined, workDi
   if (saved.kind === 'none') return { known: true, value: 'none: no commits beyond the remote' };
   if (saved.kind === 'failed') return { known: true, value: `the work dir was kept at ${workDir}: its unpushed commits could not be saved (${saved.message})` };
   const what = `${saved.commits} commit${saved.commits === 1 ? '' : 's'}${saved.uncommitted ? ' (uncommitted changes included)' : ''}`;
-  return { known: true, value: `${what} kept on ${saved.branches.join(', ')}` };
+  const where = saved.bundle === undefined ? `on ${saved.branches.join(', ')}` : `in the bundle ${saved.bundle}`;
+  return { known: true, value: `${what} kept ${where}` };
 }
 
 export function costFact(reportedUsd: number | undefined, someAttemptUnreported: boolean, attemptsStarted: number): RunDiagnostic['costUsd'] {

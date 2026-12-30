@@ -1,4 +1,5 @@
-import { rmSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { renameSync, rmSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { gitIdentityOf, sandboxOf } from '../config.js';
 import type { AppConfig, CoordUser, GitIdentity, ProjectConfig, Sandbox } from '../config.js';
@@ -19,9 +20,11 @@ import { copyCoordFile } from './guarded-push.js';
 import type { SeedBundle, SeedInput } from './guarded-push.js';
 import {
   COORD_DIR_MODE, GUARDED_REPOS_DIR_MODE, guardedReposDirFor, KEG_TOKEN_FILE_MODE, projectWorktreeDirIn, prototypeReposDirFor, REVIEWER_AUTH_FILE_MODE,
-  reposDirFor, reposDirOf, RUN_DIR_MODE, RUNS_DIR_MODE, seedBundleFor, setAsideDirFor, toolRepoDirFor, toolSeedBundleFor, toolWorktreeDirIn,
+  ownRepoDirIn, repoDirFor, reposDirFor, reposDirOf, RUN_DIR_MODE, RUNS_DIR_MODE, savedWorkDirFor, seedBundleFor, setAsideDirFor, toolRepoDirFor, toolSeedBundleFor, toolWorktreeDirIn,
+  WORK_ROOT_MODE, workRootFor,
 } from './paths.js';
 import type { RunPaths } from './paths.js';
+import { bundleUnpushedWork } from './slot-save.js';
 import { addToolWorktree, prepareWorktreeFromBundle, pruneAndDeleteBranch, removeIgnoredPackages, removeToolWorktree, removeWorktree, saveCommitsOnly, saveUnpushedBranch, seedRepoFromBundle } from './worktree.js';
 import type { GitRunner, SaveUnpushedOutcome } from './worktree.js';
 
@@ -37,6 +40,16 @@ export interface WorkspaceContext {
   project: string;
   ticket: string;
   runId: string;
+}
+
+export interface WorkDirRemoval {
+  project: string;
+  ticketId: string;
+  workDir: string;
+  runId: string;
+  slotUid: number | undefined;
+  saveUnpushed: boolean;
+  onSaved?: ((outcome: SaveUnpushedOutcome) => void) | undefined;
 }
 
 export interface RepoCredential {
@@ -72,7 +85,7 @@ export interface RunWorkspaceDeps {
   trustedGit: GitRunner;
   seedMain: (input: SeedInput) => Promise<SeedBundle>;
   checkParentDir: () => string;
-  runnersFor: (sandbox: Sandbox) => RunnerSet;
+  runnersFor: (sandbox: Sandbox, slotUid?: number) => RunnerSet;
   isConfigured: (sandbox: Sandbox) => boolean;
   coordExec: CoordExec;
   depsReadier: DepsReadier | undefined;
@@ -83,10 +96,12 @@ export interface RunWorkspace {
   clearEarlierWorkDir(context: WorkspaceContext, workDir: string): Promise<void>;
   prepare(run: NormalRun): Promise<Record<string, string>>;
   prepareGuarded(run: GuardedRun): Promise<Record<string, string>>;
-  readyDependencies(project: ProjectConfig, paths: RunPaths): Promise<{ outcome: DepsOutcome | 'off'; reason?: string }>;
+  readyDependencies(project: ProjectConfig, paths: RunPaths, exec: CoordExec): Promise<{ outcome: DepsOutcome | 'off'; reason?: string }>;
   isRunWorkDir(project: string, workDir: string): boolean;
-  removeWorktreeLogged(project: string, ticketId: string, workDir: string, runId: string, saveUnpushed: boolean, onSaved?: (outcome: SaveUnpushedOutcome) => void): Promise<boolean>;
-  removeKeptPackages(context: WorkspaceContext, workDir: string): Promise<void>;
+  removeWorktreeLogged(removal: WorkDirRemoval): Promise<boolean>;
+  removeKeptPackages(context: WorkspaceContext, workDir: string, slotUid: number | undefined): Promise<void>;
+  sealKeptWorkDir(context: WorkspaceContext, workDir: string): string | undefined;
+  sealKeptDir(dir: string): void;
   removeRunDir(runDir: string, context: WorkspaceContext, execs: readonly CoordExec[]): Promise<void>;
   unlinkIfPresent(path: string, context: WorkspaceContext): void;
 }
@@ -96,13 +111,7 @@ interface SeedRequest extends RepoCredential {
   target: string;
 }
 
-interface WorkDirCleanup {
-  project: string;
-  ticketId: string;
-  workDir: string;
-  runId: string;
-  saveUnpushed: boolean;
-  onSaved?: ((outcome: SaveUnpushedOutcome) => void) | undefined;
+interface WorkDirCleanup extends WorkDirRemoval {
   onRefused?: (why: string) => Promise<void>;
 }
 
@@ -156,12 +165,12 @@ export function createRunWorkspace(deps: RunWorkspaceDeps): RunWorkspace {
     }
   }
 
-  async function withSeeds(requests: SeedRequest[], use: (seeds: RunSeed[]) => void): Promise<void> {
+  async function withSeeds(requests: SeedRequest[], use: (seeds: RunSeed[]) => void | Promise<void>): Promise<void> {
     const checkParentDir = deps.checkParentDir();
     const made: SeedBundle[] = [];
     try {
       for (const request of requests) made.push(await seedOne(request, checkParentDir));
-      use(made.map((seed, index) => ({ source: seed.bundlePath, target: requests[index]?.target ?? '' })));
+      await use(made.map((seed, index) => ({ source: seed.bundlePath, target: requests[index]?.target ?? '' })));
     } finally {
       for (const seed of made) rmSync(seed.dir, { recursive: true, force: true });
     }
@@ -183,7 +192,12 @@ export function createRunWorkspace(deps: RunWorkspaceDeps): RunWorkspace {
     for (const seed of seeds) copyCoordFile(seed.source, seed.target);
     fs.mkdirNew(paths.homeDir, COORD_DIR_MODE);
     fs.chmod(paths.homeDir, COORD_DIR_MODE);
+    if (paths.tmpDir !== undefined) {
+      fs.mkdirNew(paths.tmpDir, COORD_DIR_MODE);
+      fs.chmod(paths.tmpDir, COORD_DIR_MODE);
+    }
     if (user === undefined) return;
+    if (paths.tmpDir !== undefined) fs.chown(paths.tmpDir, user.uid, user.gid);
     for (const seed of seeds) fs.chown(seed.target, user.uid, user.gid);
     fs.chown(paths.kegTokenFile, user.uid, user.gid);
     if (reviewerAuth !== undefined) fs.chown(paths.reviewerAuthFile, user.uid, user.gid);
@@ -204,8 +218,43 @@ export function createRunWorkspace(deps: RunWorkspaceDeps): RunWorkspace {
     fs.chown(dir, user.uid, user.gid);
   }
 
-  async function prepareToolWorktree(git: GitRunner, sandbox: Sandbox, toolWorktreeDir: string, bundlePath: string, env: Record<string, string>): Promise<void> {
-    const cacheDir = toolRepoDirFor(dataDir, sandbox);
+  function ensureWorkRoot(): void {
+    const dir = workRootFor(dataDir);
+    fs.mkdir(dir, WORK_ROOT_MODE);
+    fs.chmod(dir, WORK_ROOT_MODE);
+  }
+
+  function prepareOwnWorkDir(workDir: string, clonesDir: string, user: CoordUser): void {
+    ensureWorkRoot();
+    for (const dir of [workDir, clonesDir]) {
+      fs.mkdirNew(dir, COORD_DIR_MODE);
+      fs.chmod(dir, COORD_DIR_MODE);
+    }
+    for (const dir of [clonesDir, workDir]) fs.chown(dir, user.uid, user.gid);
+  }
+
+  async function refreshReadCopy(project: ProjectConfig, seedPath: string, context: WorkspaceContext): Promise<void> {
+    const { git, user } = deps.runnersFor('coord');
+    if (user === undefined) throw new Error('a slot run needs the coordinator user');
+    ensureReposDir('coord', user);
+    ensureWorkRoot();
+    const handDir = join(workRootFor(dataDir), `.seed-${randomUUID()}`);
+    fs.mkdirNew(handDir, COORD_DIR_MODE);
+    const handed = seedBundleFor(handDir);
+    try {
+      copyCoordFile(seedPath, handed);
+      fs.chown(handed, user.uid, user.gid);
+      fs.chown(handDir, user.uid, user.gid);
+      const repoDir = repoDirFor(dataDir, project.name);
+      const env = buildGitIdentityEnv(gitIdentityOf(project, config.gitIdentity));
+      await withRepoLock(repoDir, () => seedRepoFromBundle(git, repoDir, handed, project.repo, env));
+    } finally {
+      unlinkIfPresent(handed, context);
+      fs.rmdir(handDir);
+    }
+  }
+
+  async function prepareToolWorktree(git: GitRunner, cacheDir: string, toolWorktreeDir: string, bundlePath: string, env: Record<string, string>): Promise<void> {
     await withRepoLock(cacheDir, async () => {
       await seedRepoFromBundle(git, cacheDir, bundlePath, config.kegCliRepo, env);
       await addToolWorktree(git, cacheDir, toolWorktreeDir, env);
@@ -242,19 +291,26 @@ export function createRunWorkspace(deps: RunWorkspaceDeps): RunWorkspace {
   async function prepare(run: NormalRun): Promise<Record<string, string>> {
     const { project, paths, runners, repoCredential, toolCredential } = run;
     const sandbox = sandboxOf(project);
-    const { runDir, toolWorktreeDir } = paths;
+    const { runDir, toolWorktreeDir, toolRepoDir, ownClonesDir, tmpDir } = paths;
     await withSeeds([
       { repoUrl: project.repo, ...repoCredential, target: seedBundleFor(runDir) },
       { repoUrl: config.kegCliRepo, ...toolCredential, target: toolSeedBundleFor(runDir) },
-    ], (seeds) => prepareRunDir(run, runners.user, seeds));
-    ensureReposDir(sandbox, runners.user);
+    ], async (seeds) => {
+      const [projectSeed] = seeds;
+      if (ownClonesDir !== undefined && projectSeed !== undefined) await refreshReadCopy(project, projectSeed.source, { project: project.name, ticket: run.ticketId, runId: basename(paths.runDir) });
+      prepareRunDir(run, runners.user, seeds);
+    });
+    if (ownClonesDir === undefined) ensureReposDir(sandbox, runners.user);
+    else if (runners.user === undefined) throw new Error('a slot run needs its slot user');
+    else prepareOwnWorkDir(paths.workDir, ownClonesDir, runners.user);
     const projectIdentity = gitIdentityOf(project, config.gitIdentity);
-    await prepareToolWorktree(runners.git, sandbox, toolWorktreeDir, toolSeedBundleFor(runDir), buildGitIdentityEnv(config.gitIdentity));
+    await prepareToolWorktree(runners.git, toolRepoDir, toolWorktreeDir, toolSeedBundleFor(runDir), buildGitIdentityEnv(config.gitIdentity));
     await prepareProjectWorktree(runners.git, run, projectIdentity);
     const gitAccess = project.prototype === undefined
       ? { githubToken: repoCredential.token }
       : { githubToken: undefined, gitCredentialHelper: prototypeCredentialHelper(project.prototype) };
-    return runEnv(run, sandbox, projectIdentity, gitAccess);
+    const env = runEnv(run, sandbox, projectIdentity, gitAccess);
+    return tmpDir === undefined ? env : { ...env, TMPDIR: tmpDir };
   }
 
   async function prepareGuarded(run: GuardedRun): Promise<Record<string, string>> {
@@ -267,14 +323,19 @@ export function createRunWorkspace(deps: RunWorkspaceDeps): RunWorkspace {
     return runEnv(run, 'guarded', projectIdentity, { githubToken: undefined });
   }
 
-  async function readyDependencies(project: ProjectConfig, paths: RunPaths): Promise<{ outcome: DepsOutcome | 'off'; reason?: string }> {
+  async function readyDependencies(project: ProjectConfig, paths: RunPaths, exec: CoordExec): Promise<{ outcome: DepsOutcome | 'off'; reason?: string }> {
     if (!config.depCache || depsReadier === undefined || sandboxOf(project) !== 'coord') return { outcome: 'off' };
-    return depsReadier({ project: project.name, worktreeDir: paths.worktreeDir, homeDir: paths.homeDir });
+    return depsReadier({ project: project.name, worktreeDir: paths.worktreeDir, homeDir: paths.homeDir, runExec: exec });
   }
 
   function isRunWorkDir(project: string, workDir: string): boolean {
     const parent = dirname(workDir);
-    return (parent === reposDirFor(dataDir) || parent === guardedReposDirFor(dataDir) || parent === prototypeReposDirFor(dataDir)) && basename(workDir).startsWith(`${project}--`);
+    const parents = [reposDirFor(dataDir), guardedReposDirFor(dataDir), prototypeReposDirFor(dataDir), workRootFor(dataDir)];
+    return parents.includes(parent) && basename(workDir).startsWith(`${project}--`);
+  }
+
+  function isOwnWorkDir(workDir: string): boolean {
+    return dirname(workDir) === workRootFor(dataDir);
   }
 
   function sandboxOfWorkDir(workDir: string): Sandbox {
@@ -283,17 +344,57 @@ export function createRunWorkspace(deps: RunWorkspaceDeps): RunWorkspace {
     return parent === prototypeReposDirFor(dataDir) ? 'prototype' : 'coord';
   }
 
-  function removeWorktreeLogged(project: string, ticketId: string, workDir: string, runId: string, saveUnpushed: boolean, onSaved?: (outcome: SaveUnpushedOutcome) => void): Promise<boolean> {
-    return cleanWorkDir({ project, ticketId, workDir, runId, saveUnpushed, onSaved });
+  function removeWorktreeLogged(removal: WorkDirRemoval): Promise<boolean> {
+    return cleanWorkDir(removal);
   }
 
-  async function cleanWorkDir({ project, ticketId, workDir, runId, saveUnpushed, onSaved, onRefused }: WorkDirCleanup): Promise<boolean> {
+  async function cleanOwnWorkDir({ project, ticketId, workDir, runId, slotUid, saveUnpushed, onSaved }: WorkDirRemoval): Promise<boolean> {
+    if (fs.kind(workDir) === 'missing') return false;
+    if (slotUid === undefined) return true;
+    const context = { project, ticket: ticketId, runId };
+    const warn = (payload: Record<string, unknown>): void => deps.event('warn', { project, ticket: ticketId, payload: { runId, ...payload } });
+    const { git, exec } = deps.runnersFor('coord', slotUid);
+    if (saveUnpushed) {
+      const repoDir = ownRepoDirIn(workDir, project);
+      const saved = await bundleUnpushedWork({ git, fs, repoDir, workDir, worktreeDir: projectWorktreeDirIn(workDir, project), savedDir: savedWorkDirFor(dataDir), ticketId, runId });
+      onSaved?.(saved);
+      if (saved.kind === 'failed') {
+        warn({ stage: 'unpushed_save', message: `kept work dir ${JSON.stringify(workDir)}: could not save its unpushed commits (${saved.message})` });
+        return true;
+      }
+      if (saved.kind === 'saved') warn({ stage: 'unpushed_saved', branches: saved.branches, commits: saved.commits, uncommitted: saved.uncommitted, bundle: saved.bundle });
+    }
+    await removeEmptiedDir(workDir, 'work dir', context, [exec]);
+    return fs.kind(workDir) !== 'missing';
+  }
+
+  function sealKeptDir(dir: string): void {
+    if (fs.kind(dir) !== 'directory') return;
+    fs.chmod(dir, COORD_DIR_MODE);
+    fs.chown(dir, process.getuid?.() ?? 0, process.getgid?.() ?? 0);
+  }
+
+  function sealKeptWorkDir(context: WorkspaceContext, workDir: string): string | undefined {
+    if (!isOwnWorkDir(workDir) || fs.kind(workDir) !== 'directory') return undefined;
+    sealKeptDir(workDir);
+    const keptAt = setAsideDirFor(workDir, context.runId);
+    renameSync(workDir, keptAt);
+    deps.event('warn', { project: context.project, ticket: context.ticket, payload: {
+      runId: context.runId, stage: 'work_dir_set_aside', keptAt,
+      message: `moved the work dir ${workDir} to ${keptAt}, readable by Bullpen only: its files were not removed`,
+    } });
+    return keptAt;
+  }
+
+  async function cleanWorkDir(cleanup: WorkDirCleanup): Promise<boolean> {
+    const { project, ticketId, workDir, runId, saveUnpushed, onSaved, onRefused } = cleanup;
     const context = { project, ticket: ticketId };
     const warn = (payload: Record<string, unknown>): void => deps.event('warn', { ...context, payload: { runId, ...payload } });
     if (!isRunWorkDir(project, workDir)) {
       warn({ message: `refusing to clean up work dir outside repos: ${JSON.stringify(workDir)}` });
       return true;
     }
+    if (isOwnWorkDir(workDir)) return cleanOwnWorkDir(cleanup);
     const sandbox = sandboxOfWorkDir(workDir);
     if (!deps.isConfigured(sandbox)) {
       warn({ message: `cannot clean up ${sandbox} work dir ${JSON.stringify(workDir)}: the ${sandbox} user is not configured` });
@@ -333,9 +434,9 @@ export function createRunWorkspace(deps: RunWorkspaceDeps): RunWorkspace {
     return false;
   }
 
-  async function removeKeptPackages(context: WorkspaceContext, workDir: string): Promise<void> {
+  async function removeKeptPackages(context: WorkspaceContext, workDir: string, slotUid: number | undefined): Promise<void> {
     if (!isRunWorkDir(context.project, workDir)) return;
-    const { git, exec } = deps.runnersFor(sandboxOfWorkDir(workDir));
+    const { git, exec } = deps.runnersFor(sandboxOfWorkDir(workDir), slotUid);
     try {
       await removeIgnoredPackages(git, projectWorktreeDirIn(workDir, context.project), (path) => removeTreeOrThrow(exec, path));
     } catch (error) {
@@ -365,7 +466,11 @@ export function createRunWorkspace(deps: RunWorkspaceDeps): RunWorkspace {
 
   async function clearEarlierWorkDir(context: WorkspaceContext, workDir: string): Promise<void> {
     if (fs.kind(workDir) === 'missing') return;
-    await cleanWorkDir({ project: context.project, ticketId: context.ticket, workDir, runId: context.runId, saveUnpushed: true, onRefused: (why) => setWorkDirAside(context, workDir, why) });
+    if (isOwnWorkDir(workDir)) {
+      sealKeptWorkDir(context, workDir);
+      return;
+    }
+    await cleanWorkDir({ project: context.project, ticketId: context.ticket, workDir, runId: context.runId, slotUid: undefined, saveUnpushed: true, onRefused: (why) => setWorkDirAside(context, workDir, why) });
     if (fs.kind(workDir) !== 'missing') {
       throw new Error(`the work dir ${workDir} of an earlier run is still there (its unpushed work could not be saved, or its removal failed); save or remove it, then move the ticket back to Ready`);
     }
@@ -375,14 +480,18 @@ export function createRunWorkspace(deps: RunWorkspaceDeps): RunWorkspace {
     deps.event('error', { project: context.project, ticket: context.ticket, payload: { runId: context.runId, message } });
   }
 
-  async function removeRunDir(runDir: string, context: WorkspaceContext, execs: readonly CoordExec[]): Promise<void> {
-    for (const exec of execs) await exec(removeTreeCommand(runDir), ROOT_DIR);
+  async function removeEmptiedDir(dir: string, what: string, context: WorkspaceContext, execs: readonly CoordExec[]): Promise<void> {
+    for (const exec of execs) await exec(removeTreeCommand(dir), ROOT_DIR);
     try {
-      fs.rmdir(runDir);
+      fs.rmdir(dir);
     } catch (error) {
       if (isMissing(error)) return;
-      contextError(context, `could not remove run dir ${runDir}: ${errorMessage(error)}`);
+      contextError(context, `could not remove ${what} ${dir}: ${errorMessage(error)}`);
     }
+  }
+
+  function removeRunDir(runDir: string, context: WorkspaceContext, execs: readonly CoordExec[]): Promise<void> {
+    return removeEmptiedDir(runDir, 'run dir', context, execs);
   }
 
   function unlinkIfPresent(path: string, context: WorkspaceContext): void {
@@ -394,5 +503,5 @@ export function createRunWorkspace(deps: RunWorkspaceDeps): RunWorkspace {
     }
   }
 
-  return { clearEarlierWorkDir, removeKeptPackages, prepare, prepareGuarded, readyDependencies, isRunWorkDir, removeWorktreeLogged, removeRunDir, unlinkIfPresent };
+  return { clearEarlierWorkDir, removeKeptPackages, sealKeptDir, sealKeptWorkDir, prepare, prepareGuarded, readyDependencies, isRunWorkDir, removeWorktreeLogged, removeRunDir, unlinkIfPresent };
 }

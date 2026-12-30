@@ -10,7 +10,7 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
-import { DEFAULT_GITHUB_TOKEN_SECRET, INFRA_BRANCH_TOKEN_SECRET, KEG_CLI_TOKEN_SECRET, deliveryModeOf, dispatchPriorityOf, githubTokenSecretOf, guardedRunRefusal, hasGuardedPush, prBranchFor, sandboxOf, ticketPrefixOf } from '../config.js';
+import { DEFAULT_GITHUB_TOKEN_SECRET, INFRA_BRANCH_TOKEN_SECRET, KEG_CLI_TOKEN_SECRET, deliveryModeOf, dispatchPriorityOf, githubTokenSecretOf, guardedRunRefusal, hasGuardedPush, prBranchFor, sandboxOf, slotUidsFrom, ticketPrefixOf } from '../config.js';
 import type { AppConfig, CoordUser, ProjectConfig, Sandbox } from '../config.js';
 import { realFsOps } from '../fs-ops.js';
 import type { FsOps } from '../fs-ops.js';
@@ -32,6 +32,7 @@ import type { ClaudeRunner } from '../selfdeploy/reviewer.js';
 import { lastSidePush } from './side-branch.js';
 import type { GuardedDeliveryHost, GuardedRun } from './guarded-delivery.js';
 import { createGitRunner } from './git.js';
+import { heldSlotUids, lowestFreeSlotUid, shareOwnFilesCommand, slotUidOfRun } from './slots.js';
 import { PR_REVIEW_OUTCOME, PR_REVIEW_STATUS, PrWatches } from './pr-watch.js';
 import { PrDelivery } from './pr-delivery.js';
 import { gauntletFixNote } from './gauntlet.js';
@@ -58,7 +59,7 @@ import { appendEvent } from '../store/events.js';
 import type { EventKind } from '../store/events.js';
 import { recordRefusal } from '../store/refusals.js';
 import type { Redactor } from '../store/redact.js';
-import { isMemoryProjectName, projectAreaOf, pruneArea, sharedAreaOf } from '../memory/areas.js';
+import { isMemoryProjectName, projectAreaFor, projectAreaOf, pruneArea, sharedAreaFor, sharedAreaOf } from '../memory/areas.js';
 import { fenceUntrusted } from '../untrusted.js';
 import { ASSUMPTION_EVENT, assumptionNote, heldBefore, holdFor, isUrgent, readWorkbenchFacts, runAssumptionCheck } from './assumption-check.js';
 import type { WorkbenchReads } from './assumption-check.js';
@@ -142,7 +143,7 @@ import { isModelChangedSinceApproval, ticketFingerprint } from '../triage/approv
 import { readDocsCheckBase, writeDocsCheckBase } from '../store/docs-check.js';
 import type { RawChange } from './docs-guard.js';
 import {
-  coordinatorAgent, guardedReposDirFor, prototypeReposDirFor, reposDirOf, kegTokenFileFor, reposDirFor, runDirFor, runPaths,
+  coordinatorAgent, guardedReposDirFor, prototypeReposDirFor, reposDirOf, kegTokenFileFor, reposDirFor, runDirFor, runPaths, workRootFor,
 } from './paths.js';
 import type { RunPaths } from './paths.js';
 import { buildCoordinatorPrompt, limitsSection } from './prompt.js';
@@ -277,6 +278,7 @@ export interface SupervisorDeps {
   guardedExec?: CoordExec;
   prototypeGit?: GitRunner;
   prototypeExec?: CoordExec;
+  slotRunners?: (user: CoordUser) => { git: GitRunner; exec: CoordExec };
   depsReadier?: DepsReadier;
   dispatchHold?: () => string | undefined;
   releaseHold?: () => string | undefined;
@@ -307,6 +309,23 @@ interface GuardedRunners {
   git: GitRunner;
   exec: CoordExec;
 }
+
+interface Runners {
+  git: GitRunner;
+  exec: CoordExec;
+  user: CoordUser | undefined;
+}
+
+interface WorkDirTarget {
+  project: string;
+  ticket: string;
+  workDir: string;
+  runId: string;
+  slotUid: number | undefined;
+}
+
+const NO_FREE_SLOT = 'no_free_slot';
+const NO_FREE_SLOT_DETAIL = 'every coordinator slot user is held by an unfinished run';
 
 function awaitingRelease(project: ProjectConfig, decision: Decision): Decision {
   if (decision.kind !== 'done' || project.deploy.kind !== 'keg' || deliveryModeOf(project) === 'pr' || isWorkbenchProject(project)) return decision;
@@ -460,6 +479,7 @@ interface DocsCheck {
 }
 
 interface ActiveRun {
+  slotUid: number | undefined;
   beckwith: BeckwithTarget | undefined;
   runId: string;
   project: ProjectConfig;
@@ -546,6 +566,7 @@ interface CredentialRow {
 type PacerRefusal = Extract<PacerDecision, { allow: false }>;
 
 interface RunRequest {
+  slotUid?: number | undefined;
   beckwith?: BeckwithTarget | undefined;
   priority: number;
   autonomous: boolean;
@@ -596,8 +617,11 @@ function finishStatus(decision: AwaitingDecision, written: string | undefined | 
 }
 
 
-function releaseStopNote(ticketId: string, runId: string): string {
-  return `Kevin asked for an urgent Bullpen release (/ship now), so Bullpen stopped this run and returned the ticket to Ready. The run did not fail. Any work it had not pushed is kept in Bullpen's clone on the branch ${savedBranchFor(ticketId, runId)}, or in the run's work folder if it could not be saved there.`;
+function releaseStopNote(ticketId: string, runId: string, isSlotRun: boolean): string {
+  const kept = isSlotRun
+    ? `in a bundle named ${ticketId}-${runId}.bundle in Bullpen's saved-work folder, or in the run's set-aside work folder if it could not be saved there`
+    : `in Bullpen's clone on the branch ${savedBranchFor(ticketId, runId)}, or in the run's work folder if it could not be saved there`;
+  return `Kevin asked for an urgent Bullpen release (/ship now), so Bullpen stopped this run and returned the ticket to Ready. The run did not fail. Any work it had not pushed is kept ${kept}.`;
 }
 
 function killFailure(result: CoordExecResult): string | undefined {
@@ -632,6 +656,7 @@ export class Supervisor {
   private readonly dispatching = new SerialQueue();
   private readonly kegTokens: KegTokenResolver;
   private readonly repoLocks = new KeyedLock();
+  private readonly knownSlotRunners = new Map<number, Runners>();
   private readonly beckwith: BeckwithPlacement;
   private readonly guarded: GuardedRunners | undefined;
   private readonly eligibility: DispatchEligibility<OverflowBilling>;
@@ -745,7 +770,13 @@ export class Supervisor {
       this.recordRefusal({ project: input.project, ticket: input.ticket, payload: { reason: aborted, ...request } });
       return { ok: false, reason: aborted };
     }
-    const run = this.startRun(runId, authorization.target, input, authorization.billing, authorization.credential, admission.ticket.version);
+    const slotUid = this.freeSlotFor(authorization.target.project);
+    if (slotUid === NO_FREE_SLOT) {
+      await this.revokeUnused(input, runId, step.credential);
+      this.recordRefusal({ project: input.project, ticket: input.ticket, payload: { reason: 'repo_busy', detail: NO_FREE_SLOT_DETAIL, ...request } });
+      return { ok: false, reason: 'repo_busy' };
+    }
+    const run = this.startRun(runId, authorization.target, { ...input, slotUid }, authorization.billing, authorization.credential, admission.ticket.version);
     if (input.retryOf !== undefined) this.retrying.delete(input.retryOf);
     this.takeDeployIntent(run, intent);
     if (this.isKevinNamedTicket(input)) run.openRouterRetry = { ...input, directiveId: run.directive.id, openRouterOnly: true };
@@ -753,6 +784,12 @@ export class Supervisor {
       this.event(SELF_START_EVENT, { project: input.project, ticket: input.ticket, payload: { runId: run.runId, fingerprint: input.approvedFingerprint, autonomous: input.autonomous } });
     }
     return { ...authorization.guard, runId: run.runId };
+  }
+
+  private freeSlotFor(project: ProjectConfig): number | typeof NO_FREE_SLOT | undefined {
+    const base = this.deps.config.coordSlotUidBase;
+    if (base === undefined || sandboxOf(project) !== 'coord') return undefined;
+    return lowestFreeSlotUid(base, new Set(heldSlotUids(this.deps.db))) ?? NO_FREE_SLOT;
   }
 
   private abortedStart(input: DispatchRequest): 'shutting_down' | 'retry_stopped' | undefined {
@@ -1189,6 +1226,7 @@ export class Supervisor {
       .prepare(`SELECT ${RUNNING_ROW_COLUMNS} FROM runs WHERE status = 'running'`)
       .all() as unknown as RunningRow[];
     await this.killCoordProcesses();
+    await this.shareEarlierMemory();
     for (const row of rows) {
       if (await this.adoptSelfDeploy(row)) continue;
       if (findUnconfirmedAgentRunOfRun(this.deps.db, row.id) === undefined) await this.reconcileEndedRow(row);
@@ -1196,6 +1234,12 @@ export class Supervisor {
     }
     await this.killCoordProcesses();
     await this.revokeLeftoverCredentials();
+  }
+
+  private async shareEarlierMemory(): Promise<void> {
+    const { coordSlotUidBase, coordUser } = this.deps.config;
+    if (coordSlotUidBase === undefined || coordUser === undefined) return;
+    await this.shareMemory(coordUser.uid, this.exec);
   }
 
   startBackgroundChecks(): void {
@@ -1294,7 +1338,7 @@ export class Supervisor {
     const { finishesFirst, notKnownSafe } = this.releaseStopCandidate(run);
     const isAccepted = (command: UnsureCommand): boolean => acceptedCommands.some((accepted) => accepted.text === command.text);
     if (finishesFirst !== undefined || !notKnownSafe.every(isAccepted)) return false;
-    this.terminate(run, { kind: RELEASE_STOP_OUTCOME, reason: releaseStopNote(run.ticketId, runId) });
+    this.terminate(run, { kind: RELEASE_STOP_OUTCOME, reason: releaseStopNote(run.ticketId, runId, run.slotUid !== undefined) });
     return true;
   }
 
@@ -1314,7 +1358,7 @@ export class Supervisor {
     for (const row of rows) used.add(String(row['worktree']));
     const dataDir = this.deps.config.dataDir;
     const leftovers: Array<{ project: string; ticket: string; workDir: string }> = [];
-    for (const parent of [reposDirFor(dataDir), guardedReposDirFor(dataDir), prototypeReposDirFor(dataDir)]) {
+    for (const parent of [reposDirFor(dataDir), guardedReposDirFor(dataDir), prototypeReposDirFor(dataDir), workRootFor(dataDir)]) {
       if (this.fs.kind(parent) !== 'directory') continue;
       leftovers.push(...this.leftoversIn(parent, used));
     }
@@ -1357,7 +1401,8 @@ export class Supervisor {
   private async cleanLeftover(leftover: { project: string; ticket: string; workDir: string }): Promise<boolean> {
     this.cleaningWorkDirs.add(leftover.workDir);
     try {
-      return await this.workspace.removeWorktreeLogged(leftover.project, leftover.ticket, leftover.workDir, `leftover-${randomUUID()}`, true);
+      const target = { ...leftover, runId: `leftover-${randomUUID()}`, slotUid: undefined };
+      return (await this.removeWorkDir(target, true)).isStillThere;
     } finally {
       this.cleaningWorkDirs.delete(leftover.workDir);
     }
@@ -1404,7 +1449,7 @@ export class Supervisor {
       trustedGit: this.trustedGit,
       seedMain: this.deps.guardedSeed ?? seedMainBundle,
       checkParentDir: () => this.guardedCheckParentDir(),
-      runnersFor: (sandbox) => this.runnersFor(sandbox),
+      runnersFor: (sandbox, slotUid) => this.runnersFor(sandbox, slotUid),
       isConfigured: (sandbox) => ({ coord: true, guarded: this.guarded !== undefined, prototype: this.prototypeRunnersConfigured !== undefined })[sandbox],
       coordExec: this.exec,
       depsReadier: this.deps.depsReadier,
@@ -1421,14 +1466,16 @@ export class Supervisor {
     ticketVersion?: number,
   ): ActiveRun {
     const { project, ticketId, directive } = target;
-    const paths = runPaths(this.deps.config.dataDir, project.name, ticketId, runId, sandboxOf(project));
+    const { slotUid } = request;
+    const paths = runPaths(this.deps.config.dataDir, project.name, ticketId, runId, sandboxOf(project), slotUid !== undefined);
     const startedAt = this.deps.now().toISOString();
     this.deps.db
-      .prepare("INSERT INTO runs (id, project, ticket, directive, status, worktree, started_at, keg_credential_id, cost_complete, started_by, launcher_target, bullpen_pushes, server) VALUES (?, ?, ?, ?, 'running', ?, ?, ?, 1, ?, ?, ?, ?)")
-      .run(runId, project.name, ticketId, directive.id, paths.workDir, startedAt, credential.mintedId ?? null, request.autonomous ? 'auto' : 'tap', request.beckwith === undefined ? null : BECKWITH, request.beckwith?.bullpenPushes === true ? 1 : null, serverOfRun(request));
+      .prepare("INSERT INTO runs (id, project, ticket, directive, status, worktree, started_at, keg_credential_id, cost_complete, started_by, launcher_target, bullpen_pushes, server, slot_uid) VALUES (?, ?, ?, ?, 'running', ?, ?, ?, 1, ?, ?, ?, ?, ?)")
+      .run(runId, project.name, ticketId, directive.id, paths.workDir, startedAt, credential.mintedId ?? null, request.autonomous ? 'auto' : 'tap', request.beckwith === undefined ? null : BECKWITH, request.beckwith?.bullpenPushes === true ? 1 : null, serverOfRun(request), slotUid ?? null);
     const agent = coordinatorAgent(project.name, ticketId);
     const wb = this.deps.workbench(agent);
     const run: ActiveRun = {
+      slotUid,
       runId,
       project,
       ticketId,
@@ -2279,7 +2326,7 @@ export class Supervisor {
   private async checkAssumptions(run: ActiveRun, workbench: WorkbenchReads): Promise<Decision | undefined> {
     const { ticket } = run;
     if (ticket === undefined || run.termination !== undefined) return undefined;
-    const check = await runAssumptionCheck({ ticket, prefixes: this.deps.config.projects.map(ticketPrefixOf), workbench, git: this.gitFor(run), repoDir: run.paths.repoDir });
+    const check = await runAssumptionCheck({ ticket, prefixes: this.deps.config.projects.map(ticketPrefixOf), workbench, git: this.repoOf(run.project).git, repoDir: this.repoOf(run.project).dir });
     run.assumptionNote = this.deps.redactor.redact(assumptionNote(check));
     const fingerprint = ticketFingerprint(ticket);
     const mayHold = run.trigger === 'auto' && !isUrgent(ticket) && !heldBefore(this.deps.db, run.ticketId, fingerprint);
@@ -2306,7 +2353,7 @@ export class Supervisor {
   }
 
   private async readyDependencies(run: ActiveRun): Promise<{ outcome: DepsOutcome | 'off'; reason?: string }> {
-    const result = await this.workspace.readyDependencies(run.project, run.paths);
+    const result = await this.workspace.readyDependencies(run.project, run.paths, this.execFor(run));
     run.depsReady = result.outcome === 'hit' || result.outcome === 'built';
     this.saveFact(run, 'depsReady', run.depsReady);
     return result;
@@ -2609,11 +2656,18 @@ export class Supervisor {
     if (hasGuardedPush(run.project)) return this.prepareGuardedRun(run);
     const sandbox = sandboxOf(run.project);
     if (sandbox === 'prototype') await this.killCoordProcessesOrThrow(run.runId);
-    const runners = this.runnersFor(sandbox);
+    const runners = this.runnersFor(sandbox, run.slotUid);
+    await this.clearSlotOrThrow(run.slotUid);
     const claudeAuth = await this.claudeAuthFor(run);
     const repoCredential = await this.repoCredentialFor(run);
     const toolCredential = await this.toolCredentialFor(run, repoCredential);
     return this.workspace.prepare({ ...this.workspaceRunOf(run, claudeAuth), runners, repoCredential, toolCredential });
+  }
+
+  private async clearSlotOrThrow(slotUid: number | undefined): Promise<void> {
+    if (slotUid === undefined) return;
+    const failure = killFailure(await this.runnersFor('coord', slotUid).exec([...KILL_ALL_COORD_PROCESSES], ROOT_DIR));
+    if (failure !== undefined) throw new Error(`could not stop every process of the slot user ${slotUid} before the run: ${failure}`);
   }
 
   private async prepareGuardedRun(run: ActiveRun): Promise<Record<string, string>> {
@@ -2654,7 +2708,20 @@ export class Supervisor {
     return this.guarded;
   }
 
-  private runnersFor(sandbox: Sandbox): { git: GitRunner; exec: CoordExec; user: CoordUser | undefined } {
+  private slotRunners(uid: number): Runners {
+    const known = this.knownSlotRunners.get(uid);
+    if (known !== undefined) return known;
+    const gid = this.deps.config.coordUser?.gid;
+    if (gid === undefined) throw new Error('the coordinator user (BULLPEN_COORD_UID/GID) is not configured, so a slot run cannot be handled');
+    const user = { uid, gid };
+    const made = this.deps.slotRunners?.(user) ?? { git: createGitRunner({ user }), exec: createCoordExec(user) };
+    const runners = { ...made, user };
+    this.knownSlotRunners.set(uid, runners);
+    return runners;
+  }
+
+  private runnersFor(sandbox: Sandbox, slotUid?: number): Runners {
+    if (sandbox === 'coord' && slotUid !== undefined) return this.slotRunners(slotUid);
     if (sandbox === 'guarded') return this.guardedRunners();
     if (sandbox === 'coord') return { git: this.deps.git, exec: this.exec, user: this.deps.config.coordUser };
     if (this.prototypeRunnersConfigured === undefined) throw new Error('the prototype coordinator user (BULLPEN_PROTOTYPE_COORD_UID/GID) is not configured');
@@ -2667,15 +2734,15 @@ export class Supervisor {
   }
 
   private gitFor(run: ActiveRun): GitRunner {
-    return this.runnersFor(sandboxOf(run.project)).git;
+    return this.runnersFor(sandboxOf(run.project), run.slotUid).git;
   }
 
   private execFor(run: ActiveRun): CoordExec {
-    return this.runnersFor(sandboxOf(run.project)).exec;
+    return this.runnersFor(sandboxOf(run.project), run.slotUid).exec;
   }
 
   private userFor(run: ActiveRun): CoordUser | undefined {
-    return this.runnersFor(sandboxOf(run.project)).user;
+    return this.runnersFor(sandboxOf(run.project), run.slotUid).user;
   }
 
   private kegCliToken(): Promise<string | undefined> {
@@ -3146,8 +3213,9 @@ export class Supervisor {
     this.workspace.unlinkIfPresent(run.paths.kegTokenFile, context);
     this.deps.liveCheck?.discard(run.runId);
     await this.killCoordProcessesIfOnlyRun(run.runId);
+    await this.settleSlot(run.project.name, run.slotUid);
     if (decision.kind === 'shutdown') this.selfDeploys.captureRecord(this.selfDeployRunOf(run));
-    await this.workspace.removeRunDir(run.paths.runDir, context, [this.execFor(run)]);
+    await this.removeRunDirOf(run.runId, context, run.slotUid, [this.execFor(run)]);
     if (decision.kind === 'shutdown') {
       this.checkpointReport(run);
       return;
@@ -3156,19 +3224,19 @@ export class Supervisor {
     const outcome = end?.outcome ?? (finalizeFailed ? FINALIZE_FAILED_STATUS : decision.kind);
     const endReason = 'reason' in decision ? this.deps.redactor.redact(decision.reason) : undefined;
     this.runEvent(run, 'run_end', endReason === undefined ? { runId: run.runId, status, outcome } : { runId: run.runId, status, outcome, reason: endReason });
-    let saved: SaveUnpushedOutcome | undefined;
-    await this.workspace.removeWorktreeLogged(run.project.name, run.ticketId, run.paths.workDir, run.runId, decision.kind !== 'done', (outcome) => { saved = outcome; });
-    if (saved?.kind === 'failed' && run.attemptsSaved > 0) await this.workspace.removeKeptPackages(this.contextOf(run), run.paths.workDir);
+    const target = { project: run.project.name, ticket: run.ticketId, workDir: run.paths.workDir, runId: run.runId, slotUid: run.slotUid };
+    const { saved, keptAt } = await this.removeWorkDir(target, decision.kind !== 'done', run.attemptsSaved > 0);
     await this.killCoordProcessesIfOnlyRun(run.runId);
+    await this.settleSlot(run.project.name, run.slotUid);
     await this.pruneMemory(run);
     run.usage.recordDelta();
-    await this.recordDiagnostic(run, decision, saved);
+    await this.recordDiagnostic(run, decision, saved, keptAt ?? run.paths.workDir);
     this.checkpointReport(run);
     endRunReport(this.deps.runReports, run.runId, decision);
     this.endRow(run.runId, status, outcome, endReason);
   }
 
-  private async recordDiagnostic(run: ActiveRun, decision: Decision, saved: SaveUnpushedOutcome | undefined): Promise<void> {
+  private async recordDiagnostic(run: ActiveRun, decision: Decision, saved: SaveUnpushedOutcome | undefined, workDir: string): Promise<void> {
     await reportRunFailure({
       db: this.deps.db,
       redactor: this.deps.redactor,
@@ -3186,9 +3254,47 @@ export class Supervisor {
       resultFailure: run.resultFailure,
       startedAtMs: run.startedAtMs,
       costUsd: run.usage.costFact(),
-      workDir: run.paths.workDir,
+      workDir,
       saved,
     }, decision);
+  }
+
+  private async removeWorkDir(target: WorkDirTarget, saveUnpushed: boolean, dropKeptPackages = false): Promise<{ saved: SaveUnpushedOutcome | undefined; keptAt: string | undefined; isStillThere: boolean }> {
+    const { project, ticket, workDir, runId, slotUid } = target;
+    const context = { project, ticket, runId };
+    let saved: SaveUnpushedOutcome | undefined;
+    const isKept = await this.workspace.removeWorktreeLogged({ project, ticketId: ticket, workDir, runId, slotUid, saveUnpushed, onSaved: (outcome) => { saved = outcome; } });
+    if (saved?.kind === 'failed' && dropKeptPackages) await this.workspace.removeKeptPackages(context, workDir, slotUid);
+    const keptAt = this.workspace.sealKeptWorkDir(context, workDir);
+    return { saved, keptAt, isStillThere: isKept && keptAt === undefined };
+  }
+
+  private execsFor(slotUid: number | undefined): CoordExec[] {
+    return slotUid === undefined ? this.allExecs() : [this.runnersFor('coord', slotUid).exec];
+  }
+
+  private async removeRunDirOf(runId: string, context: RunContext, slotUid: number | undefined, execs = this.execsFor(slotUid)): Promise<void> {
+    const runDir = runDirFor(this.deps.config.dataDir, runId);
+    await this.workspace.removeRunDir(runDir, context, execs);
+    if (slotUid !== undefined) this.workspace.sealKeptDir(runDir);
+  }
+
+  private async settleSlot(project: string, slotUid: number | undefined): Promise<void> {
+    if (slotUid === undefined) return;
+    const { exec } = this.runnersFor('coord', slotUid);
+    const failure = killFailure(await exec([...KILL_ALL_COORD_PROCESSES], ROOT_DIR));
+    if (failure !== undefined) this.event('error', { project, payload: { message: `slot ${slotUid} kill-all failed: ${failure}` } });
+    await this.shareMemory(slotUid, exec);
+  }
+
+  private async shareMemory(ownerUid: number, exec: CoordExec): Promise<void> {
+    const { dataDir, projects } = this.deps.config;
+    const projectAreas = projects.map((project) => project.name).filter(isMemoryProjectName).map((name) => projectAreaFor(dataDir, name));
+    const areas = [...projectAreas, sharedAreaFor(dataDir)];
+    const present = areas.filter((dir) => this.fs.kind(dir) === 'directory');
+    if (present.length === 0) return;
+    const result = await exec(shareOwnFilesCommand(present, ownerUid), ROOT_DIR);
+    if (result.code !== 0) this.event('error', { payload: { message: `sharing the memory notes of uid ${ownerUid} failed: ${result.spawnError ?? result.stderr.trim()}` } });
   }
 
   private checkpointReport(run: ActiveRun): void {
@@ -3253,7 +3359,8 @@ export class Supervisor {
     this.runEvent(run, 'deploy', { runId: run.runId, selfDeployId: record.selfDeployId, stage: 'awaiting_self_deploy' });
     this.workspace.unlinkIfPresent(run.paths.kegTokenFile, context);
     await this.killCoordProcessesIfOnlyRun(run.runId);
-    await this.workspace.removeRunDir(run.paths.runDir, context, [this.execFor(run)]);
+    await this.settleSlot(run.project.name, run.slotUid);
+    await this.removeRunDirOf(run.runId, context, run.slotUid, [this.execFor(run)]);
     await this.pruneMemory(run);
     run.usage.recordDelta();
     this.checkpointReport(run);
@@ -3303,7 +3410,9 @@ export class Supervisor {
     this.awaiting.adopt(row.id, record);
     this.event('deploy', { project: row.project, ticket: row.ticket, payload: { runId: row.id, selfDeployId: record.selfDeployId, stage: 'awaiting_self_deploy' } });
     this.workspace.unlinkIfPresent(kegTokenFileFor(this.deps.config.dataDir, row.id), context);
-    await this.workspace.removeRunDir(runDirFor(this.deps.config.dataDir, row.id), context, this.allExecs());
+    const slotUid = slotUidOfRun(this.deps.db, row.id);
+    await this.settleSlot(row.project, slotUid);
+    await this.removeRunDirOf(row.id, context, slotUid);
     return true;
   }
 
@@ -3321,8 +3430,11 @@ export class Supervisor {
     const status = finishStatus(decision, written);
     const outcome = written === undefined ? decision.kind : status;
     this.workspace.unlinkIfPresent(kegTokenFileFor(this.deps.config.dataDir, row.id), runContext);
-    await this.workspace.removeRunDir(runDirFor(this.deps.config.dataDir, row.id), runContext, this.allExecs());
-    if (row.worktree !== null) await this.workspace.removeWorktreeLogged(row.project, row.ticket, row.worktree, row.id, decision.kind !== 'done');
+    const slotUid = slotUidOfRun(this.deps.db, row.id);
+    await this.settleSlot(row.project, slotUid);
+    await this.removeRunDirOf(row.id, runContext, slotUid);
+    if (row.worktree !== null) await this.removeWorkDir({ ...runContext, workDir: row.worktree, slotUid }, decision.kind !== 'done');
+    await this.settleSlot(row.project, slotUid);
     endRunReport(this.deps.runReports, row.id, decision);
     this.endRow(row.id, status, outcome);
     this.event('run_end', { ...context, payload: { runId: row.id, status, outcome } });
@@ -3335,8 +3447,9 @@ export class Supervisor {
 
   private async reconcileEndedRow(row: RunningRow): Promise<void> {
     if (savedFinish(this.deps.db, row.id) !== undefined) return this.reconcileRow(row);
-    const { git, user } = this.runnersFor('coord');
-    const { worktreeDir, repoDir } = runPaths(this.deps.config.dataDir, row.project, row.ticket, row.id);
+    const slotUid = slotUidOfRun(this.deps.db, row.id);
+    const { git, user } = this.runnersFor('coord', slotUid);
+    const { worktreeDir, repoDir } = runPaths(this.deps.config.dataDir, row.project, row.ticket, row.id, 'coord', slotUid !== undefined);
     const checkout: CommitCheckout | undefined = row.bullpen_pushes === 1 ? undefined : { git, user, worktreeDir, withRepoLock: (operation) => this.withRepoLock(repoDir, operation) };
     const held = await applySavedCommits(this.deps.db, row.id, checkout);
     if (held?.kind === 'blocked') this.event('error', { project: row.project, ticket: row.ticket, payload: { runId: row.id, stage: 'container_files', message: held.reason } });
@@ -3352,13 +3465,17 @@ export class Supervisor {
     if (found !== undefined) return this.endResumed(row, found, undefined);
     if (saved !== undefined) return this.resumeRow(row, saved);
     this.deps.runReports?.close(runId, 'failed');
-    this.endRow(runId, 'interrupted', 'interrupted');
+    const slotUid = slotUidOfRun(this.deps.db, runId);
+    if (slotUid === undefined) this.endRow(runId, 'interrupted', 'interrupted');
     this.deps.liveCheck?.discard(runId);
     if (row.claim_token !== null) await this.giveUpClaim(row, row.claim_token, held);
     const runContext = { ...context, runId };
     this.workspace.unlinkIfPresent(kegTokenFileFor(this.deps.config.dataDir, runId), runContext);
-    await this.workspace.removeRunDir(runDirFor(this.deps.config.dataDir, runId), runContext, this.allExecs());
-    if (row.worktree !== null) await this.workspace.removeWorktreeLogged(row.project, row.ticket, row.worktree, runId, true);
+    await this.settleSlot(row.project, slotUid);
+    await this.removeRunDirOf(runId, runContext, slotUid);
+    if (row.worktree !== null) await this.removeWorkDir({ ...runContext, workDir: row.worktree, slotUid }, true);
+    await this.settleSlot(row.project, slotUid);
+    if (slotUid !== undefined) this.endRow(runId, 'interrupted', 'interrupted');
     this.event('run_end', { ...context, payload: { runId, status: 'interrupted', outcome: 'interrupted' } });
     await this.noteEndVersion(row.project, row.ticket);
   }
@@ -3510,8 +3627,11 @@ export class Supervisor {
     const runContext = { project: row.project, ticket: row.ticket, runId: row.id };
     this.deps.liveCheck?.discard(row.id);
     this.workspace.unlinkIfPresent(kegTokenFileFor(this.deps.config.dataDir, row.id), runContext);
-    await this.workspace.removeRunDir(runDirFor(this.deps.config.dataDir, row.id), runContext, this.allExecs());
-    if (row.worktree !== null) await this.workspace.removeWorktreeLogged(row.project, row.ticket, row.worktree, row.id, keepBranch);
+    const slotUid = slotUidOfRun(this.deps.db, row.id);
+    await this.settleSlot(row.project, slotUid);
+    await this.removeRunDirOf(row.id, runContext, slotUid);
+    if (row.worktree !== null) await this.removeWorkDir({ ...runContext, workDir: row.worktree, slotUid }, keepBranch);
+    await this.settleSlot(row.project, slotUid);
   }
 
   private closeResumed(row: RunningRow, status: string, outcome: string): void {
@@ -3538,10 +3658,15 @@ export class Supervisor {
 
   private killTargets(): Array<{ label: string; exec: CoordExec }> {
     const targets: Array<{ label: string; exec: CoordExec }> = [];
-    if (this.deps.config.coordUser !== undefined) targets.push({ label: 'coord', exec: this.exec });
+    if (this.deps.config.coordUser !== undefined) targets.push({ label: 'coord', exec: this.exec }, ...this.slotKillTargets());
     if (this.guarded !== undefined) targets.push({ label: 'guarded coord', exec: this.guarded.exec });
     if (this.prototypeRunnersConfigured !== undefined) targets.push({ label: 'prototype coord', exec: this.prototypeRunnersConfigured.exec });
     return targets;
+  }
+
+  private slotKillTargets(): Array<{ label: string; exec: CoordExec }> {
+    const uids = new Set([...slotUidsFrom(this.deps.config.coordSlotUidBase), ...heldSlotUids(this.deps.db)]);
+    return [...uids].map((uid) => ({ label: `slot ${uid} coord`, exec: this.runnersFor('coord', uid).exec }));
   }
 
   private allExecs(): CoordExec[] {

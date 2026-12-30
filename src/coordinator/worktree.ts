@@ -86,7 +86,7 @@ export function savedBranchFor(ticketId: string, runId: string): string {
 
 export type SaveUnpushedOutcome =
   | { kind: 'none' }
-  | { kind: 'saved'; branches: string[]; commits: number; uncommitted: boolean }
+  | { kind: 'saved'; branches: string[]; commits: number; uncommitted: boolean; bundle?: string }
   | { kind: 'failed'; message: string; refused?: true };
 
 type FailedSave = Extract<SaveUnpushedOutcome, { kind: 'failed' }>;

@@ -183,7 +183,7 @@ export class DispatchEligibility<Billing> {
     if (credential === undefined) throw new Error(`project ${input.project} passed the dispatch guard without a Keg credential`);
     const named = this.deps.projectNamed(input.project);
     const target = { project: input.beckwith?.bullpenPushes === true ? beckwithProjectOf(named) : named, ticketId: input.ticket, directive: this.directiveFor(guard.directiveId) };
-    const workDir = runPaths(this.deps.config.dataDir, target.project.name, target.ticketId, runId, sandboxOf(target.project)).workDir;
+    const workDir = runPaths(this.deps.config.dataDir, target.project.name, target.ticketId, runId, sandboxOf(target.project), this.deps.config.coordSlotUidBase !== undefined).workDir;
     if (this.deps.isCleaningWorkDir(workDir)) {
       this.deps.recordRefusal({ project: input.project, ticket: input.ticket, payload: { reason: 'repo_busy', detail: 'the self-check is removing a leftover work dir of this ticket', ...request } });
       return { refused: () => ({ ok: false, reason: 'repo_busy' }) };

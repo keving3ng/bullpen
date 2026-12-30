@@ -47,6 +47,7 @@ export interface DepsRunInput {
   project: string;
   worktreeDir: string;
   homeDir: string;
+  runExec?: CoordExec;
 }
 
 export type DepsReadier = (input: DepsRunInput) => Promise<DepsResult>;
@@ -197,13 +198,14 @@ export function createDepsReadier(deps: DepCacheDeps): DepsReadier {
     if (built) await build(snapDir, manifest, lockfile);
     fs.writeFile(join(snapDir, USED_FILE), new Date().toISOString(), PUBLIC_FILE_MODE);
     if (built) await prune(projectDir);
-    const copied = failedStep('copy', await deps.runExec(['cp', '-R', '-P', '--preserve=mode,links', '--', snapshot, target], input.worktreeDir));
+    const runExec = input.runExec ?? deps.runExec;
+    const copied = failedStep('copy', await runExec(['cp', '-R', '-P', '--preserve=mode,links', '--', snapshot, target], input.worktreeDir));
     const rebuilt = copied !== undefined || !checked.scripts
       ? undefined
-      : failedStep('npm rebuild', await deps.runExec(['env', `HOME=${input.homeDir}`, 'npm', 'rebuild', '--no-audit', '--no-fund', '--loglevel=error'], input.worktreeDir));
+      : failedStep('npm rebuild', await runExec(['env', `HOME=${input.homeDir}`, 'npm', 'rebuild', '--no-audit', '--no-fund', '--loglevel=error'], input.worktreeDir));
     const failure = copied ?? rebuilt;
     if (failure === undefined) return { outcome: built ? 'built' : 'hit' };
-    await deps.runExec(removeTreeCommand(target), input.worktreeDir);
+    await runExec(removeTreeCommand(target), input.worktreeDir);
     return { outcome: 'failed', reason: failure };
   }
 

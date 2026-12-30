@@ -178,6 +178,10 @@ export interface FakeOptions {
   maxRunMs?: number;
   killGraceMs?: number;
   coordUser?: CoordUser;
+  coordSlotUidBase?: number;
+  slotRunners?: SupervisorDeps['slotRunners'];
+  realUsers?: boolean;
+  seed?: SupervisorDeps['guardedSeed'];
   guardedCoordUser?: CoordUser;
   runId?: string;
   plantDirAtToken?: boolean;
@@ -553,6 +557,7 @@ export function makeHarness(options: FakeOptions): Harness {
     telegramOwnerId: 1,
     gitIdentity: { name: 'Test Committer', email: 'committer@example.invalid' },
     coordUser: options.coordUser,
+    ...(options.coordSlotUidBase === undefined ? {} : { coordSlotUidBase: options.coordSlotUidBase }),
     guardedCoordUser: options.guardedCoordUser,
     prototypeCoordUser: options.prototypeCoordUser,
     screenshotUser: undefined,
@@ -643,6 +648,7 @@ export function makeHarness(options: FakeOptions): Harness {
       env: { ...opts.env, ...fixtureEnv(result === undefined ? spawnOptions : { ...spawnOptions, result }, spawns.length) },
       stdio: ['ignore', 'pipe', 'pipe'],
       detached: true,
+      ...(options.realUsers === true && opts.user !== undefined ? { uid: opts.user.uid, gid: opts.user.gid } : {}),
     });
     record.pid = child.pid;
     if (options.stderrError !== undefined) child.stderr.destroy(new Error(options.stderrError));
@@ -783,7 +789,8 @@ export function makeHarness(options: FakeOptions): Harness {
     ...(containerRuns === undefined ? {} : { containerRuns }),
     ...(options.liveCheck === null ? {} : { liveCheck }),
     guardedPush,
-    guardedSeed,
+    guardedSeed: options.seed ?? guardedSeed,
+    ...(options.realUsers === true ? {} : { slotRunners: options.slotRunners ?? (() => ({ git: makeFakeGit(gitCalls, false, options.onGit, options.gitResult), exec: recordingCoordExec(execCalls, options.killResult) })) }),
     fileProposal,
     documentDigest: { add: async () => undefined },
     artifacts,
@@ -821,8 +828,8 @@ export function makeHarness(options: FakeOptions): Harness {
     finalizeBackoffMs: 1,
     claimRecoveryWaitMs: options.claimRecoveryWaitMs ?? 0,
     firstRenewRetryMs: 1,
-    fsOps: recordingFsOps(fsCalls, options.failKindFor, options.failUnlinkFor),
-    coordExec: options.liveCoordExec === true ? createCoordExec(undefined) : recordingCoordExec(execCalls, options.killResult),
+    fsOps: options.realUsers === true ? realFsOps : recordingFsOps(fsCalls, options.failKindFor, options.failUnlinkFor),
+    coordExec: options.realUsers === true ? createCoordExec(options.coordUser) : options.liveCoordExec === true ? createCoordExec(undefined) : recordingCoordExec(execCalls, options.killResult),
     ...(options.runId === undefined ? {} : { runId: () => options.runId ?? '' }),
     ...(options.pacer === undefined ? {} : { pacer: options.pacer(db) }),
     ...(options.commandGate === undefined ? {} : { commandGate: options.commandGate }),
