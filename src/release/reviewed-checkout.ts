@@ -106,6 +106,13 @@ export interface CheckoutSource {
   commit?: string;
 }
 
+async function waitForExit(uid: number, pidsOf: (uid: number) => Promise<number[]>, checksLeft = EXIT_CHECKS): Promise<void> {
+  if ((await pidsOf(uid)).length === 0) return;
+  if (checksLeft === 0) throw new Error('processes of the release user are still running');
+  await sleepUnlessAborted(EXIT_CHECK_MS, new AbortController().signal, true);
+  await waitForExit(uid, pidsOf, checksLeft - 1);
+}
+
 export async function openCheckout(options: CheckoutOptions, releaseId: string, bundles: CheckoutSource, signal: AbortSignal): Promise<Checkout> {
   const commit = bundles.commit ?? bundles.main.commit;
   const { fs, user, uploadUser } = options;
@@ -143,7 +150,10 @@ export async function openCheckout(options: CheckoutOptions, releaseId: string, 
       fs.mkdir(dir, RUNS_DIR_MODE);
       fs.chmod(dir, RUNS_DIR_MODE);
     }
-    fs.mkdirNew(paths.reviewHome, COORD_DIR_MODE);
+    for (const dir of [paths.reviewHome, paths.review, paths.upload]) {
+      fs.mkdirNew(dir, COORD_DIR_MODE);
+      fs.chmod(dir, COORD_DIR_MODE);
+    }
     await clone(bundles.main.bundlePath, paths.review, paths.reviewHome, undefined);
     fs.mkdir(join(paths.review, '.git', 'info'), COORD_DIR_MODE);
     fs.writeNewFile(join(paths.review, '.git', 'info', 'attributes'), BINARY_BY_CONTENT_ONLY, COORD_DIR_MODE);
@@ -170,19 +180,10 @@ export async function openCheckout(options: CheckoutOptions, releaseId: string, 
   const stopProcessesOf = async (owner: CoordUser | undefined, home: string): Promise<void> => {
     if (owner === undefined) return;
     running.add(owner.uid);
-    const deadline = AbortSignal.timeout(MINUTE_MS);
-    const killed = await exec({ args: KILL_ALL_COORD_PROCESSES, cwd: '/', env: envFor(home), timeoutMs: MINUTE_MS }, owner, deadline);
+    const killed = await exec({ args: KILL_ALL_COORD_PROCESSES, cwd: '/', env: envFor(home), timeoutMs: MINUTE_MS }, owner, AbortSignal.timeout(MINUTE_MS));
     if (killed.code !== 0 && !killed.output.includes(NO_PROCESS_LEFT)) throw new Error(`the release user's processes could not be killed: ${killed.output.slice(-MAX_ERROR_CHARS)}`);
-    const pidsOf = options.processesOf ?? ((uid: number): Promise<number[]> => processesOf(uid, '/proc'));
-    for (let check = 0; check < EXIT_CHECKS; check += 1) {
-      if ((await pidsOf(owner.uid)).length === 0) {
-        running.delete(owner.uid);
-        return;
-      }
-      await sleepUnlessAborted(EXIT_CHECK_MS, deadline, true);
-      deadline.throwIfAborted();
-    }
-    throw new Error('processes of the release user are still running');
+    await waitForExit(owner.uid, options.processesOf ?? ((uid) => processesOf(uid, '/proc')));
+    running.delete(owner.uid);
   };
 
   const runScripts = async (command: string[]): Promise<void> => {

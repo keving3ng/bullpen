@@ -107,7 +107,7 @@ function setup(context: TestContext, options: Setup = {}) {
   };
 
   const clock = { now: new Date('2026-12-28T10:00:00Z') };
-  const state = { live: options.liveCommit === undefined ? live : options.liveCommit, answer: options.answer ?? reply([]), recordFailures: options.recordFailures ?? 0, health: options.health ?? 'passed', leftover: [] as number[], held: false, releaseIds: ['release-live'], older: [] as unknown[], kevinHeld: false, approved: false, waiting: true };
+  const state = { live: options.liveCommit === undefined ? live : options.liveCommit, answer: options.answer ?? reply([]), recordFailures: options.recordFailures ?? 0, health: options.health ?? 'passed', leftover: [] as number[], held: false, releaseIds: ['release-live'], older: [] as unknown[], kevinHeld: false, approved: false, waiting: true, mainUnread: false };
   const project: ProjectConfig = { ...PROJECT, ...(options.unproven === true ? { reviewedRelease: 'unproven' } : {}) };
   const deploys: unknown[] = [];
   const requests: string[] = [];
@@ -148,7 +148,7 @@ function setup(context: TestContext, options: Setup = {}) {
     db, redactor: new Redactor(), now: () => clock.now, projects: [project], kegUrl: 'https://manta.test', basesWithoutLiveCommit: new Map(options.base === 'start' ? [['vivisualizer', live]] : []),
     checkout: { dataDir: join(root, 'data'), user: USER, uploadUser: UPLOAD_USER, fs: realFsOps, exec, processesOf: async () => state.leftover },
     requiresReleaseUsers: true,
-    supervisor: { remoteMain: async () => git(app, 'rev-parse', 'main'), mainBundle: bundle(app), toolBundle: bundle(tool), autonomousClaudeAuth: async () => ({ kind: 'oauth', token: 'reviewer-credential' }) },
+    supervisor: { remoteMain: async () => (state.mainUnread ? Promise.reject(new Error('GitHub is down')) : git(app, 'rev-parse', 'main')), mainBundle: bundle(app), toolBundle: bundle(tool), autonomousClaudeAuth: async () => ({ kind: 'oauth', token: 'reviewer-credential' }) },
     manta,
     workbench: {
       listProjects: async () => [],
@@ -420,6 +420,32 @@ test('BULLPEN-720: a commit that was turned down is reviewed again when Kevin de
   }
 });
 
+test('BULLPEN-720: a turned down commit keeps its three reviews when an unrecorded release came before it', async (context) => {
+  const run = setup(context, { answer: reply([{ ...BLOCKER, ticket: 'VIVI-3' }]) });
+  run.db.prepare("INSERT INTO events (ts, actor, kind, project, payload) VALUES ('2026-12-28', 'release', 'deploy', 'vivisualizer', ?)").run(JSON.stringify({ stage: 'reviewed_release', proven: true, settled: run.live }));
+  run.state.live = git(run.app, 'rev-parse', 'main~1');
+  run.state.approved = true;
+  for (let hour = 0; hour < 6; hour += 1) {
+    await run.look();
+    run.clock.now = new Date(run.clock.now.getTime() + RETRY_MS);
+  }
+  assert.equal(run.prompts.length, 3);
+});
+
+test('BULLPEN-720: GitHub being down while a release waits neither lengthens the wait nor counts as a failed release', async (context) => {
+  const run = setup(context, { health: 'failed' });
+  await run.look();
+  run.restart();
+  run.state.mainUnread = true;
+  for (let tick = 0; tick < 4; tick += 1) await run.look();
+  assert.deepEqual(run.filed, []);
+  run.state.mainUnread = false;
+  run.state.live = run.live;
+  commit(run.app, 'VIVI-3: fix it', { 'src/app.js': 'fixed();\n' });
+  await run.look();
+  assert.equal(run.deploys.length, 2, 'a new main still ends the wait');
+});
+
 test('BULLPEN-720: a restart of Bullpen does not redeploy a service whose last try failed before its wait is over', async (context) => {
   const run = setup(context, { unproven: true, health: 'failed' });
   await run.look();
@@ -481,6 +507,8 @@ if env | grep -i -E "token|key"; then exit 1; fi
 `;
 
 test('BULLPEN-720: the real prepare and upload commands run, as two users of their own where the test runs as root', async (context) => {
+  const umask = process.umask(0o022);
+  context.after(() => process.umask(umask));
   const root = mkdtempSync(join(tmpdir(), 'reviewed-real-'));
   chmodSync(root, 0o711);
   context.after(() => rmSync(root, { recursive: true, force: true }));
@@ -508,6 +536,7 @@ test('BULLPEN-720: the real prepare and upload commands run, as two users of the
     return done;
   };
   const checkout = await openCheckout({ dataDir: join(root, 'data'), user, uploadUser, fs: realFsOps, exec }, 'release-1', { main: bundle(app), tool: bundle(tool) }, new AbortController().signal);
+  assert.equal(statSync(join(checkout.dir, 'review')).mode & 0o777, 0o700, 'the build user cannot read the review clone, whatever the umask');
   await checkout.prepare();
   const job = await checkout.upload({ service: 'vivisualizer', token: TOKEN, kegUrl: 'https://manta.test', agent: 'bullpen', sourceTask: '', releaseId: 'release-1', redact: (text) => text });
   const uid = isRoot ? 1011 : process.getuid?.();

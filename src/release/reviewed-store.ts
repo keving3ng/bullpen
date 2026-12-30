@@ -13,6 +13,7 @@ export interface Passed {
 export interface Entry extends Passed {
   state: 'passed' | 'objected' | 'recorded';
   blamed?: string[];
+  reviewed?: string[];
   decisions?: string;
 }
 
@@ -42,8 +43,15 @@ export function settledHead(db: DatabaseSync, project: string): string | undefin
 }
 
 export function storedRetry(db: DatabaseSync, project: string): Retry | undefined {
-  const row = newest(db, project, '1');
+  const row = newest(db, project, `(${['retryAt', 'state', 'proven', 'released'].map((field) => `json_extract(payload, '$.${field}') IS NOT NULL`).join(' OR ')})`);
   return row?.['retryAt'] === undefined ? undefined : (row as unknown as Retry);
+}
+
+export function wasRecordedLive(db: DatabaseSync, project: string, commit: string): boolean {
+  const row = db
+    .prepare(`SELECT 1 ${OF_PROJECT} AND json_extract(payload, '$.state') = 'recorded' AND EXISTS (SELECT 1 FROM json_each(payload, '$.covers') WHERE value = ?) LIMIT 1`)
+    .get(project, REVIEWED_STAGE, commit);
+  return row !== undefined;
 }
 
 export function objectionsTo(db: DatabaseSync, project: string, head: string): number {

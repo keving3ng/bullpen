@@ -2,7 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { isReviewedRelease } from '../config.js';
 import type { AppConfig, ProjectConfig } from '../config.js';
 import type { WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
-import { settledHead } from '../release/reviewed-store.js';
+import { wasRecordedLive } from '../release/reviewed-store.js';
 import { isShipped, latestLiveRelease } from '../release/store.js';
 import type { EventKind } from '../store/events.js';
 import { activeHold } from '../store/holds.js';
@@ -12,7 +12,7 @@ import { errorMessage } from '../errors.js';
 import { activeDeployRetry, mayRedeploy, redeployedRecently } from './deploy-retry.js';
 import type { RedeployBar } from './deploy-retry.js';
 import { finishedProof } from './finalize.js';
-import { awaitsReviewedRelease, deployOnlyOfRun, deploysOnMerge } from './merge-deploy.js';
+import { awaitsReviewedRelease, deployOnlyOfRun, deploysOnMerge, liveBeforeTheRunEnded } from './merge-deploy.js';
 import type { Decision } from './finalize.js';
 import { isEnrolled } from './live-check-proofs.js';
 import { needsChecker, needsLiveCheck } from './live-check.js';
@@ -56,13 +56,7 @@ function needsWorkbenchRelease(paths: readonly string[]): boolean {
 }
 
 function reviewOfLiveWork(decision: BlockedDecision, commit: string): Decision {
-  return {
-    kind: 'blocked',
-    cause: 'verification',
-    alreadyLive: true,
-    reason: `${commit} was already live when the run ended, so the release job never had a second agent confirm it. Check the ticket is finished before closing it.`,
-    ...(decision.retro === undefined ? {} : { retro: decision.retro }),
-  };
+  return { ...liveBeforeTheRunEnded(commit), ...(decision.retro === undefined ? {} : { retro: decision.retro }) };
 }
 
 function checkTicketOf(ticketId: string, ticket: WorkbenchTicket | undefined): { id: string; title: string; description: string; acceptance: string } {
@@ -120,12 +114,7 @@ export class LiveDelivery {
       const commit = await this.host.fullCommitOnMain(run.project, decision.mergedCommit);
       const ticket = await run.wb.getTicket(run.ticketId);
       if (this.host.isHeldInWorkbench(ticket) || activeHold(this.host.db, run.ticketId, this.host.now()) !== undefined) return decision;
-      if (isReviewedRelease(run.project)) {
-        if (!(await this.commitOnMain(run.project, commit))) return { kind: 'blocked', cause: 'verification', reason: `The run's commit could not be found on main, so no release will carry it. Push it to main first.\nDetails: commit ${commit}` };
-        const settled = settledHead(this.host.db, run.project.name);
-        const isLive = settled !== undefined && (await this.host.changesOnMain(run.project, settled, commit)).length === 0;
-        return isLive ? reviewOfLiveWork(decision, commit) : { ...decision, mergedCommit: commit, releaseWait: commit };
-      }
+      if (isReviewedRelease(run.project)) return await this.settleReviewedRelease(run, decision, commit);
       if (isShipped(this.host.db, run.ticketId, commit)) return reviewOfLiveWork(decision, commit);
       const live = latestLiveRelease(this.host.db)?.head;
       const unreleased = await this.host.changesOnMain(run.project, live, commit);
@@ -134,6 +123,13 @@ export class LiveDelivery {
       run.record('warn', { runId: run.runId, stage: 'release_wait', message: this.host.redactor.redact(errorMessage(error)) });
       return isReviewedRelease(run.project) ? awaitsReviewedRelease(undefined) : decision;
     }
+  }
+
+  private async settleReviewedRelease(run: LiveRun, decision: BlockedDecision, commit: string): Promise<Decision> {
+    if (!(await this.commitOnMain(run.project, commit))) {
+      return { kind: 'blocked', cause: 'verification', reason: `The run's commit could not be found on main, so no release will carry it. Push it to main first.\nDetails: commit ${commit}` };
+    }
+    return wasRecordedLive(this.host.db, run.project.name, commit) ? reviewOfLiveWork(decision, commit) : { ...decision, mergedCommit: commit, releaseWait: commit };
   }
 
   private manualAfterConfigChange(run: LiveRun, decision: Decision): Decision {

@@ -45,7 +45,6 @@ const MAX_TICKET_TEXT_CHARS = 6000;
 const MAX_ACCEPTANCE_CHARS = 40_000;
 const MAX_DECISIONS_CHARS = 20_000;
 const MAX_REASON_CHARS = 4000;
-const HTTP_NOT_FOUND = 404;
 const DIFF_FLAGS = ['--no-renames', '--no-ext-diff', '--no-textconv'];
 const DEPENDENCY_FILE = /(^|\/)(package(-lock)?\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|\.npmrc|requirements[^/]*\.txt|pyproject\.toml|poetry\.lock|uv\.lock|Pipfile(\.lock)?|Cargo\.(toml|lock)|go\.(mod|sum)|Dockerfile)$/;
 
@@ -125,7 +124,7 @@ function objectionOf(review: ReviewVerdict): string {
 export class ReviewedReleaseJob {
   private busy: Promise<void> | undefined;
   private swept = false;
-  private failures = 0;
+  private retry: Retry | undefined;
   private readonly heads = new Map<string, string>();
   private readonly rechecks = new Map<string, number>();
   private readonly abort = new AbortController();
@@ -151,40 +150,55 @@ export class ReviewedReleaseJob {
   private async sweep(): Promise<void> {
     for (const project of this.deps.projects.filter(isReleaseReviewCandidate)) {
       if (this.abort.signal.aborted) return;
-      const retry = storedRetry(this.deps.db, project.name);
-      this.failures = retry?.failures ?? 0;
-      try {
-        if (retry !== undefined && this.deps.now().getTime() < retry.retryAt && !(await this.hasNewerMain(project, retry))) continue;
-        await this.releaseProject(project);
-      } catch (error) {
-        await this.failed(project, cutCredentialShapes(this.deps.redactor.redact(errorMessage(error))));
-      }
+      this.retry = storedRetry(this.deps.db, project.name);
+      if (!(await this.stillWaits(project, this.retry))) await this.tryRelease(project);
     }
   }
 
-  private async hasNewerMain(project: ProjectConfig, retry: Retry): Promise<boolean> {
-    return isReviewedRelease(project) && retry.head !== undefined && (await this.deps.supervisor.remoteMain(project.name)) !== retry.head;
+  private async tryRelease(project: ProjectConfig): Promise<void> {
+    try {
+      await this.releaseProject(project);
+    } catch (error) {
+      const message = cutCredentialShapes(this.deps.redactor.redact(errorMessage(error)));
+      if (this.abort.signal.aborted) this.event('error', project, { message: `stopped with Bullpen, so it is not counted as a failure: ${message}` });
+      else await this.failed(project, message);
+    }
+  }
+
+  private async stillWaits(project: ProjectConfig, retry: Retry | undefined): Promise<boolean> {
+    if (retry === undefined || this.deps.now().getTime() >= retry.retryAt) return false;
+    if (!isReviewedRelease(project) || retry.head === undefined) return true;
+    try {
+      return (await this.deps.supervisor.remoteMain(project.name)) === retry.head;
+    } catch (error) {
+      this.event('error', project, { message: `main could not be read while a release waits, so the wait goes on: ${errorMessage(error)}` });
+      return true;
+    }
   }
 
   private retryAfter(project: ProjectConfig, wait: number, failures: number): Retry {
-    return { retryAt: this.deps.now().getTime() + wait, head: this.heads.get(project.name), failures };
+    return { retryAt: this.deps.now().getTime() + wait, head: this.heads.get(project.name) ?? this.retry?.head, failures };
+  }
+
+  private failuresNow(): number {
+    return (this.retry?.failures ?? 0) + 1;
   }
 
   private async failed(project: ProjectConfig, message: string): Promise<void> {
-    const failures = this.failures + 1;
+    const failures = this.failuresNow();
     const retry = this.retryAfter(project, backoffMs(failures), failures);
     if (!isReviewedRelease(project)) {
       this.event('error', project, { message: `Bullpen has not proven it can release this service, so coding runs still release it themselves: ${message}`, ...retry });
       return;
     }
-    if (failures === FAILURES_BEFORE_TICKET) await this.fileStuck(project, message, failures);
     this.event('error', project, { message, ...retry });
+    if (failures >= FAILURES_BEFORE_TICKET) await this.fileStuck(project, message, failures);
   }
 
   private async fileStuck(project: ProjectConfig, message: string, failures: number): Promise<void> {
     const reason = `Bullpen releases ${project.name} itself, and its last ${failures} tries failed, so nothing merged since the live release is live. It keeps trying, and tries at once when main changes.\nLast error: ${message.slice(0, MAX_REASON_CHARS)}`;
     try {
-      await this.fileFinding(project, `stuck:${this.deps.now().toISOString()}`, reason);
+      await this.fileFinding(project, `stuck:${settledHead(this.deps.db, project.name) ?? 'never'}`, reason);
     } catch (error) {
       this.event('error', project, { message: `the ticket about the failing release could not be filed: ${errorMessage(error)}` });
     }
@@ -211,7 +225,7 @@ export class ReviewedReleaseJob {
     const now = this.deps.now().getTime();
     if (now < (this.rechecks.get(project.name) ?? 0)) return false;
     this.rechecks.set(project.name, now + RETRY_MS);
-    if (this.decisionsDigest(await this.ticketsOf(project, objected.tickets)) !== objected.decisions) return true;
+    if (this.decisionsDigest(await this.ticketsOf(project, objected.reviewed ?? [])) !== objected.decisions) return true;
     if (objectionsTo(this.deps.db, project.name, objected.head) >= MAX_OBJECTIONS_PER_COMMIT) return false;
     for (const id of objected.blamed ?? []) {
       if (waitsOnRelease(await this.deps.workbench.getTicketState(id))) return true;
@@ -320,7 +334,7 @@ export class ReviewedReleaseJob {
     try {
       return await this.deps.workbench.getTicket(id);
     } catch (error) {
-      if (error instanceof WorkbenchError && error.status === HTTP_NOT_FOUND) return undefined;
+      if (error instanceof WorkbenchError && error.status === 404) return undefined;
       throw error;
     }
   }
@@ -413,7 +427,7 @@ export class ReviewedReleaseJob {
     }
     if (blamed.length === 0) blamed.push(await this.fileFinding(project, digestOf([change.head, findings]), reason));
     this.rechecks.set(project.name, this.deps.now().getTime() + RETRY_MS);
-    this.enter(project, 'objected', change, { findings, blamed, decisions: this.decisionsDigest(change.related) });
+    this.enter(project, 'objected', change, { findings, blamed, reviewed: change.related.ids, decisions: this.decisionsDigest(change.related) });
   }
 
   private closeDeps(project: ProjectConfig): CloseDeps {
@@ -468,7 +482,7 @@ export class ReviewedReleaseJob {
 
   private async startDeploy(project: ProjectConfig, shipment: Shipment, token: string): Promise<void> {
     await this.requireStillWanted(project, shipment, token);
-    this.event('deploy', project, { deploying: shipment.releaseId, ...this.retryAfter(project, backoffMs(this.failures + 1), this.failures + 1) });
+    this.event('deploy', project, { deploying: shipment.releaseId, ...this.retryAfter(project, backoffMs(this.failuresNow()), this.failuresNow()) });
   }
 
   private async requireStillWanted(project: ProjectConfig, { service, replaces, tickets }: Shipment, token: string): Promise<void> {

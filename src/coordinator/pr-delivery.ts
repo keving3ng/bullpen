@@ -12,7 +12,7 @@ import { endedWait, offKevinListField } from '../off-kevin-list.js';
 import { applyDecisionToWorkbench, FINAL_STATUS, outcomeEventFor, ticketHolds } from './finalize.js';
 import type { Decision } from './finalize.js';
 import { deliveryReceiptOf, isUntested } from './delivery-receipt.js';
-import { awaitsReviewedRelease, deploysOnMerge, mergeDeployDecision } from './merge-deploy.js';
+import { afterReviewedMerge, deploysOnMerge, mergeDeployDecision } from './merge-deploy.js';
 import type { DeployHistory } from './merge-deploy.js';
 import type { RedeployBar } from './deploy-retry.js';
 import { coordinatorAgent } from './paths.js';
@@ -132,7 +132,7 @@ export class PrDelivery {
   }
 
   private async mergedAtHandOff(run: PrRun, url: string, merged: DoneDecision): Promise<Decision> {
-    if (isReviewedRelease(run.project)) return awaitsReviewedRelease(merged.result.evidence.commit);
+    if (isReviewedRelease(run.project)) return afterReviewedMerge(this.host.db, run.project, merged.result.evidence.commit);
     if (!deploysOnMerge(run.project)) return merged;
     let ticket: WorkbenchTicket;
     try {
@@ -290,7 +290,7 @@ export class PrDelivery {
 
   private async afterMergeDecision(row: PrWatchRow, merged: DoneDecision, state: TicketState): Promise<Decision> {
     const project = this.host.config.projects.find((candidate) => candidate.name === row.project);
-    if (project !== undefined && isReviewedRelease(project)) return awaitsReviewedRelease(merged.result.evidence.commit);
+    if (project !== undefined && isReviewedRelease(project)) return afterReviewedMerge(this.host.db, project, merged.result.evidence.commit);
     if (project === undefined || !deploysOnMerge(project)) return this.host.checkLive(row, merged);
     return mergeDeployDecision({ project, ticket: state.ticket, url: row.pr_url, commit: merged.result.evidence.commit }, this.host.isBarredFromRedeploy, this.deployHistory());
   }

@@ -2,6 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { deliveryModeOf, isReviewedRelease } from '../config.js';
 import type { ProjectConfig } from '../config.js';
 import type { WorkbenchTicket } from '../clients/workbench.js';
+import { wasRecordedLive } from '../release/reviewed-store.js';
 import { activeHold } from '../store/holds.js';
 import { DEPLOY_PENDING_CODE, DEPLOY_RETRY_WINDOW_MS, deployPendingOf, mayRedeploy, openDeployIntent, redeployedRecently } from './deploy-retry.js';
 import type { DeployPending, RedeployBar } from './deploy-retry.js';
@@ -48,6 +49,20 @@ export function awaitsReviewedRelease(commit: string | undefined): Extract<Decis
     return { kind: 'blocked', cause: 'verification', reason: 'No full commit on main was named, so Bullpen cannot tell when this change is released.' };
   }
   return { kind: 'blocked', cause: 'dependency', reason: `${REVIEWED_RELEASE_REASON}\nDetails: commit ${sha}`, releaseWait: sha };
+}
+
+export function liveBeforeTheRunEnded(commit: string): Extract<Decision, { kind: 'blocked' }> {
+  return {
+    kind: 'blocked',
+    cause: 'verification',
+    alreadyLive: true,
+    reason: `${commit} was already live when the run ended, so the release job never had a second agent confirm it. Check the ticket is finished before closing it.`,
+  };
+}
+
+export function afterReviewedMerge(db: DatabaseSync, project: ProjectConfig, commit: string | undefined): Extract<Decision, { kind: 'blocked' }> {
+  const waits = awaitsReviewedRelease(commit);
+  return waits.releaseWait !== undefined && wasRecordedLive(db, project.name, waits.releaseWait) ? liveBeforeTheRunEnded(waits.releaseWait) : waits;
 }
 
 export function claimsReviewedRelease(commit: string | undefined): Extract<Decision, { kind: 'blocked' }> {
