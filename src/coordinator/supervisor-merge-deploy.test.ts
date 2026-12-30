@@ -79,6 +79,16 @@ test('BULLPEN-620: a merged PR on a Keg service is deployed once by a deploy-onl
   assert.deepEqual(await sweep(h), []);
 });
 
+test('BULLPEN-772: a document that failed to file before the merge still holds the ticket after its deploy-only run', async () => {
+  const proposal = { path: 'docs/specs/idea.md', title: 'Idea to prototype' };
+  const { h } = await mergeThePull({ results: [{ ...PR_DONE_RESULT, proposal }, DEPLOYED], proposalOutcome: new Error('HTTP 503') });
+  assert.deepEqual(await sweep(h), [TICKET_ID], 'the merge is still deployed');
+  await dispatchAndWait(h);
+  assert.equal(h.liveChecks.length, 1);
+  assert.equal(patches(h).at(-1)?.['status'], 'blocked');
+  assert.match(JSON.stringify(patches(h).at(-1)), /could not file docs\/specs\/idea\.md in Workbench: HTTP 503/);
+});
+
 test('BULLPEN-620: a restart after the ticket was written but before the deploy was recorded still schedules it', async () => {
   const { h, runId } = await mergeThePull();
   const writesBefore = patches(h).length;

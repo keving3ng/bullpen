@@ -22,7 +22,7 @@ import type { Rebuilt } from './run-rebuild.js';
 import type { PushDeployDone, SupervisorDeps } from './supervisor.js';
 import type { LiveCheckOutcome } from './live-check.js';
 import { placeHold } from '../holds.js';
-import { makeTicket, TICKET_ID, QUEUE_DISPATCH, CLAIM_TOKEN, SECRETS, DONE_RESULT, blockerIn, kills, PROTOTYPE_USER, makeHarness, dispatchAndWait, writes, COORD_USER, waitFor, recordingPacer, PAUSED, API_CREDIT_ONLY, insertOverflowCost, MINT_PATH, DEACTIVATE_DURING_MINT, selfDeployView, succeededView, recordFor, SELF_DEPLOY_OPTIONS, selfHarness, PROTECTED_RUN, rawDiff, finalTicketWrite, PR_URL, PR_DONE_RESULT, pullView, MAIN_BEFORE, mainListing, prHarness, patches, COMMITTED_RESULT, deniedHarness, lastBlocker, dispatchRunning, HAIKU_BLOCKED, PROPOSAL, BLOCKED_RESULT, STUCK_RESULT, CHEAPER, fixtureRecords, savedUpTo, saveRecords, rebuildSaved, asSaved } from './supervisor-harness.test.js';
+import { makeTicket, TICKET_ID, QUEUE_DISPATCH, CLAIM_TOKEN, SECRETS, DONE_RESULT, blockerIn, kills, PROTOTYPE_USER, makeHarness, dispatchAndWait, writes, COORD_USER, waitFor, recordingPacer, PAUSED, API_CREDIT_ONLY, insertOverflowCost, MINT_PATH, DEACTIVATE_DURING_MINT, selfDeployView, succeededView, recordFor, SELF_DEPLOY_OPTIONS, selfHarness, PROTECTED_RUN, rawDiff, finalTicketWrite, PR_URL, PR_DONE_RESULT, pullView, MAIN_BEFORE, mainListing, prHarness, patches, COMMITTED_RESULT, CHECKED, deniedHarness, lastBlocker, dispatchRunning, HAIKU_BLOCKED, PROPOSAL, BLOCKED_RESULT, STUCK_RESULT, CHEAPER, fixtureRecords, savedUpTo, saveRecords, rebuildSaved, asSaved } from './supervisor-harness.test.js';
 import type { FakeOptions, SpawnRecord, Harness, RecordedRun } from './supervisor-harness.test.js';
 import { applyModelSettings } from '../model-roles.js';
 
@@ -318,6 +318,38 @@ test('BULLPEN-85: a result naming a doc on main has Bullpen file it under its pr
   const plain = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT });
   await dispatchAndWait(plain);
   assert.equal(plain.proposalCalls.length, 0, 'no proposal named: nothing filed');
+});
+
+test('BULLPEN-772: a document that fails to file leaves the ticket blocked on it, whichever way the run delivers', async () => {
+  const failing: Partial<FakeOptions> = { fixture: 'stream-ok.jsonl', proposalOutcome: new Error('HTTP 503') };
+  const named = { ...DONE_RESULT, proposal: PROPOSAL };
+  const merged = pullView({ state: 'closed', merged: true, mergeCommitSha: 'a'.repeat(40) });
+  const watching = selfDeployView('watching', { workbench_task_id: TICKET_ID });
+  const notMet: LiveCheckOutcome = { kind: 'blocked', reason: 'Independent live check: not_met', cause: 'verification' };
+  const release = { status: 'blocked', summary: 'Merged', evidence: { commit: CHECKED }, blocker_reason: 'merged', blocker_cause: 'release', proposal: PROPOSAL };
+  const cases: [string, () => Harness, RegExp][] = [
+    ['done', () => makeHarness({ ...failing, result: named }), /was not filed for review/],
+    ['guarded push', () => deniedHarness({ ...failing, result: { ...COMMITTED_RESULT, proposal: PROPOSAL } }), /was not filed for review/],
+    ['live check fails too', () => makeHarness({ ...failing, result: named, liveCheck: notMet }), /not_met/],
+    ['pull request merged later', () => prHarness({ ...failing, result: { ...PR_DONE_RESULT, proposal: PROPOSAL }, pullViews: [pullView(), merged] }), /was not filed for review/],
+    ['pull request already merged', () => prHarness({ ...failing, result: { ...PR_DONE_RESULT, proposal: PROPOSAL }, pullViews: [merged] }), /was not filed for review/],
+    ['self-deploy finished later', () => selfHarness({ ...failing, result: named, selfDeployRecord: recordFor(TICKET_ID), selfDeployViews: [watching, succeededView(TICKET_ID)] }), /was not filed for review/],
+    ['merged, waits for a release', () => makeHarness({ ...failing, result: release }), /^merged/],
+  ];
+  for (const [name, harness, reason] of cases) {
+    const h = harness();
+    const runId = await dispatchAndWait(h);
+    await h.sup.recheckPullRequests();
+    await h.sup.recheckSelfDeploys();
+    assert.equal(h.proposalCalls.length, 1, name);
+    assert.equal(patches(h).at(-1)?.['status'], 'blocked', name);
+    const blocker = lastBlocker(h);
+    assert.match(String(blocker['reason']), reason, name);
+    assert.match(String(blocker['reason']), /could not file docs\/specs\/idea\.md in Workbench: HTTP 503/, name);
+    assert.deepEqual([blocker['cause'], blocker['resolution']], ['verification', { owner: 'agent', action: 'Leon reviews' }], `${name}: no release closes it`);
+    assert.equal(h.runRow(runId)?.['status'], 'blocked', name);
+    assert.equal(h.events().filter((e) => e.kind === 'done').length, 0, name);
+  }
 });
 
 test('BULLPEN-182: a done result\'s before and after pictures are uploaded and shown in the ticket result; one that cannot be read is named', NEEDS_PICTURE_READER, async () => {

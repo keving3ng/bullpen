@@ -174,6 +174,7 @@ import type { DocumentDigest } from '../documents/digest.js';
 import { fileRepoProposal, PROPOSAL_AGENT } from './repo-proposal.js';
 import type { ArtifactUploader } from '../clients/workbench-artifacts.js';
 import { createPresentation, proposalNote } from './presentation.js';
+import { heldForUnfiledProposal } from './unfiled-proposal.js';
 import type { ChoiceQuestion, Presentation, PresentedRun, ResultPictures } from './presentation.js';
 import type { ProposalRequest, RepoProposalInput, RepoProposalOutcome } from './repo-proposal.js';
 import type { CoordinatorResult } from './result.js';
@@ -1913,7 +1914,7 @@ export class Supervisor {
       else await this.deliverPullRequest(run, delivered);
       return;
     }
-    const live = await this.live.settle(this.liveRunOf(run), delivered);
+    const live = heldForUnfiledProposal(this.deps.db, run.runId, await this.live.settle(this.liveRunOf(run), delivered));
     this.saveFact(run, 'checkedDecision', live);
     const checked = live.kind === 'done' ? await this.showResultPictures(run, await this.flagMissingCheck(run, live)) : live;
     const final: Decision = (await endHeartbeat()) ? { kind: 'lost_claim' } : checked;
@@ -2013,7 +2014,7 @@ export class Supervisor {
     } catch (error) {
       const message = this.deps.redactor.redact(errorMessage(error));
       this.runEvent(run, 'proposal', { runId: run.runId, status: 'failed', path: request.path, message });
-      note = `Bullpen could not file ${request.path} in Workbench: ${message}`;
+      return decision;
     }
     if (decision.kind === 'done') return { ...decision, result: { ...decision.result, summary: `${decision.result.summary}\n\n${note}` } };
     return { ...decision, reason: `${decision.reason}\n${note}` };
@@ -2172,7 +2173,7 @@ export class Supervisor {
   private async deliverPullRequest(run: ActiveRun, decision: Extract<Decision, { kind: 'done' }>): Promise<void> {
     const handoff = await this.pulls.handOff(this.prRunOf(run), decision);
     if (handoff.kind === 'finish') {
-      await this.finish(run, handoff.decision);
+      await this.finish(run, heldForUnfiledProposal(this.deps.db, run.runId, handoff.decision));
       return;
     }
     await this.cleanup(run, decision, false, { status: PR_REVIEW_STATUS, outcome: PR_REVIEW_OUTCOME });
@@ -3446,7 +3447,8 @@ export class Supervisor {
 
   private async finishAwaiting(row: AwaitingRow, keg: AwaitingDecision): Promise<void> {
     const context = { project: row.project, ticket: row.ticket };
-    const checked = keg.kind === 'done' ? await this.live.checkLater(row.project, row.ticket, row.id, keg, this.isSelfDeployProject(row.project)) : keg;
+    const live = keg.kind === 'done' ? await this.live.checkLater(row.project, row.ticket, row.id, keg, this.isSelfDeployProject(row.project)) : keg;
+    const checked = heldForUnfiledProposal(this.deps.db, row.id, live);
     const decision: AwaitingDecision = checked.kind === 'done' || checked.kind === 'blocked' || checked.kind === 'lost_claim' ? checked : keg;
     this.deps.liveCheck?.discard(row.id);
     const runContext = { ...context, runId: row.id };

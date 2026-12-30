@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
+import { appendEvent } from '../store/events.js';
 import { Redactor } from '../store/redact.js';
 import type { AgentRunReport } from '../clients/workbench.js';
 import { insertAgentRun, recordAgentRunLost, saveAgentRecords, startAgentRun } from '../store/agent-runs.js';
@@ -17,7 +18,7 @@ import { SNAPSHOT_MAX_FILE_BYTES, SNAPSHOT_MAX_FILES } from './worktree.js';
 import { readRunFact } from './run-facts.js';
 import type { DispatchRequest } from './supervisor.js';
 import { listRecentRuns } from '../store/runs.js';
-import { TICKET_ID, QUEUE_DISPATCH, CLAIM_TOKEN, DONE_RESULT, makeHarness, dispatchAndWait, writes, waitFor, rawDiff, DOCS_BASE, DOCS_HEAD, PR_URL, PR_DONE_RESULT, MAIN_BEFORE, mainListing, prHarness, patches, CHECKED, COMMITTED_RESULT, deniedHarness, dispatchRunning } from './supervisor-harness.test.js';
+import { TICKET_ID, QUEUE_DISPATCH, CLAIM_TOKEN, DONE_RESULT, makeHarness, dispatchAndWait, writes, waitFor, rawDiff, DOCS_BASE, DOCS_HEAD, PR_URL, PR_DONE_RESULT, MAIN_BEFORE, mainListing, prHarness, patches, CHECKED, COMMITTED_RESULT, deniedHarness, dispatchRunning, PROPOSAL } from './supervisor-harness.test.js';
 import type { FakeOptions, Harness } from './supervisor-harness.test.js';
 
 const LAUNCHER_TOKEN = 'launcher-token-for-supervisor';
@@ -740,5 +741,28 @@ test('BULLPEN-744: a ticket starts again after a run left files that may not be 
     await dispatchAndWait(h);
     assert.deepEqual([h.spawns.length, h.events().filter((event) => event.payload['stage'] === 'work_dir_set_aside').length, existsSync(kept)], [2, 1, true], `${name}: the start after that says nothing and leaves the folder`);
     assert.deepEqual(h.sup.leftoverWorkDirs(), [], `${name}: no cleanup touches the folder`);
+  }
+});
+
+test('BULLPEN-772: a restart after a document failed to file leaves the ticket blocked on that document, never done', async () => {
+  const done = { kind: 'done', result: { ...DONE_RESULT, proposal: PROPOSAL } };
+  const cases: [string, Record<string, unknown>[], string, RegExp][] = [
+    ['failed', [{ status: 'failed', path: PROPOSAL.path, message: 'HTTP 503' }], 'blocked', /was not filed for review.*file the document.*could not file docs\/specs\/idea\.md in Workbench: HTTP 503/s],
+    ['filed', [{ status: 'filed', path: PROPOSAL.path }], 'done', /^$/],
+    ['already filed', [{ status: 'already_filed', path: PROPOSAL.path }], 'done', /^$/],
+    ['never tried', [], 'blocked', /restarted before it filed docs\/specs\/idea\.md/],
+  ];
+  for (const [name, proposals, status, reason] of cases) {
+    const h = makeHarness({});
+    h.db.prepare("INSERT INTO runs (id, project, ticket, directive, status, claim_token, started_at) VALUES ('old-run', 'overpour', 'POUR-3', 0, 'running', ?, '2026-11-30T00:00:00Z')").run(CLAIM_TOKEN);
+    h.db.prepare("INSERT INTO run_facts (run_id, name, value) VALUES ('old-run', 'finishingBegun', ?)").run(JSON.stringify(done));
+    h.db.prepare("INSERT INTO run_facts (run_id, name, value) VALUES ('old-run', 'deliveredDecision', ?)").run(JSON.stringify(done));
+    for (const payload of proposals) appendEvent(h.db, new Redactor(), { actor: 'supervisor', kind: 'proposal', project: 'overpour', ticket: TICKET_ID, payload: { runId: 'old-run', ...payload } });
+    await h.sup.reconcileOnStartup();
+    await h.sup.stopBackgroundChecks();
+    const patch = patches(h).at(-1);
+    assert.equal(patch?.['status'], status, name);
+    assert.match(String((patch?.['blocker'] as Record<string, unknown> | null)?.['reason'] ?? ''), reason, name);
+    assert.equal(h.runRow('old-run')?.['status'], status, name);
   }
 });

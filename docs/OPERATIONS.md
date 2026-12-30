@@ -2758,7 +2758,9 @@ event (stage `document digest`) and the next published document writes the full 
 - Only a regular Markdown file under `docs/` (plain path segments, no symlink or submodule), at most 256 KiB.
 - The same file content (git blob) is filed once per project; a rerun with an unchanged doc files nothing.
 - Outcome: a `proposal` event (`filed`, `already_filed` or `failed`) and one line appended to the run's done
-  summary or block reason. A failure never changes the run's outcome.
+  summary or block reason. A failure never lets the ticket close as done (BULLPEN-772): the work is still delivered
+  (pull request, live check, deploy), then the ticket is blocked with "file the document", after a restart too. A
+  ticket that waits for a release is handed to Leon instead, so the release does not close it.
 - Denied-paths projects file after Bullpen's guarded push; PR-mode projects' docs are not on main at run end,
   so filing fails there (merge first, then rerun). Prototype repos are never read this way.
 - Pictures (BULLPEN-182): every PNG, JPEG, WebP or GIF the doc links by a relative path (`![alt](mockups/a.png)`)

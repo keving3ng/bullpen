@@ -23,6 +23,7 @@ import type { FixRequest } from './gauntlet.js';
 import type { PullRef, PullView } from '../clients/github-pulls.js';
 import type { Presentation } from './presentation.js';
 import type { RunFact } from './run-facts.js';
+import { heldForUnfiledProposal } from './unfiled-proposal.js';
 
 const REVIEW_REFUSED_STATUS = 'review_refused';
 const READY_STATUS = 'ready';
@@ -228,7 +229,8 @@ export class PrDelivery {
       this.endChangedTicketWatch(row, state);
       return true;
     }
-    const next = merged.kind === 'done' ? await this.afterMergeDecision(row, merged, state) : merged;
+    const delivered = merged.kind === 'done' ? await this.afterMergeDecision(row, merged, state) : merged;
+    const next = heldForUnfiledProposal(this.host.db, row.run_id, delivered);
     const resumed = next.kind === 'blocked' && next.deployRetry !== undefined && ticketHolds(state, next, redact);
     if (!resumed && !waitsOnPull({ status: state.ticket.status, blocker: state.blocker }, row.pr_url)) {
       this.endChangedTicketWatch(row, state);
@@ -257,11 +259,11 @@ export class PrDelivery {
       this.host.event('error', { ...context, payload: { runId: row.run_id, stage: 'pr_check', message: `workbench finalize failed, retrying at the next check: ${errorMessage(error)}` } });
       return false;
     }
-    if (merged.kind === 'done') await this.recordMerge(row, wb, next);
+    if (merged.kind === 'done') await this.recordMerge(row, wb, delivered);
     const outcome = outcomeEventFor(next);
     if (outcome !== undefined) this.host.event(outcome.kind, { ...context, payload: { runId: row.run_id, ...outcome.payload } });
     this.host.endRow(row.run_id, FINAL_STATUS[next.kind], next.kind);
-    if (next.kind === 'done') this.afterMerged(row, next);
+    if (delivered.kind === 'done') this.afterMerged(row, delivered);
     return true;
   }
 

@@ -21,6 +21,7 @@ import type { PrDelivery, PrRun } from './pr-delivery.js';
 import { insertPrWatch, listPrWatches, waitsOnPull } from './pr-watch.js';
 import { readRunFact, saveRunFact } from './run-facts.js';
 import type { RunFactName } from './run-facts.js';
+import { heldForUnfiledProposal } from './unfiled-proposal.js';
 import type { GitRunner } from './worktree.js';
 
 const MAIN_REF = 'refs/heads/main';
@@ -197,8 +198,12 @@ export async function continueDelivery(host: ResumeDeliveryHost, run: ResumedRun
   try {
     const unfiled = unfiledProposal(host, run, delivered);
     if (unfiled !== undefined) return { kind: 'decision', decision: unfiled };
-    if (delivered.kind === 'done' && awaitsPullRequest(host.db, run.project, run.runId)) return await handOffPull(host, run, delivered);
-    const checked = await renewWhile(host.renewClaimMs, () => renewClaim(host, run), async () => host.live.settle(await liveRunOf(host, run), delivered));
+    if (delivered.kind === 'done' && awaitsPullRequest(host.db, run.project, run.runId)) {
+      const next = await handOffPull(host, run, delivered);
+      return next.kind === 'watching' ? next : { kind: 'decision', decision: heldForUnfiledProposal(host.db, run.runId, next.decision) };
+    }
+    const settled = await renewWhile(host.renewClaimMs, () => renewClaim(host, run), async () => host.live.settle(await liveRunOf(host, run), delivered));
+    const checked = heldForUnfiledProposal(host.db, run.runId, settled);
     save(host, run, 'checkedDecision', checked);
     return { kind: 'decision', decision: checked };
   } catch (error) {
