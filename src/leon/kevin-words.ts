@@ -15,7 +15,11 @@ export function negatesOrDefers(text: string): boolean {
 const CANNOT = /\b(?:do not|don['’]?t|cannot|can['’]?t|will not|won['’]?t)\b/i;
 const NOT_HOLDING_ORDER = /\b(?:do not|don['’]?t|cannot|can['’]?t|will not|won['’]?t)\b(?:\s+\w+)?\s+(?:hold|pause|park|wait)\b/i;
 
-const AGAINST = /\b(?:never|not|cannot|dont|cant|wont|hold\s+off)\b|\b[a-z]+n['’]t\b/i;
+const SPENT = /\bno (?:longer|more)\b/gi;
+
+function speaksAgainst(text: string): boolean {
+  return NEGATION.test(text.replace(SPENT, ' '));
+}
 
 export function saysCannot(text: string): boolean {
   return CANNOT.test(text);
@@ -130,7 +134,7 @@ export function isClearHold(origin: TurnOrigin): boolean {
 const CLOSE_VERB = /\b(?:cancel|drop|close|complete|done|finish(?:ed)?|delete|remove|kill|scrap|bin)\b/i;
 
 export function mayBeClose(origin: TurnOrigin, ticket: string): boolean {
-  if (origin.kind !== 'kevin_telegram' || origin.tapped === true || !isClearWord(origin) || AGAINST.test(origin.text)) return false;
+  if (origin.kind !== 'kevin_telegram' || origin.tapped === true || !isClearWord(origin) || speaksAgainst(origin.text)) return false;
   const named = ticketIds(origin.text);
   if (named.size > 0) return named.has(ticket.toUpperCase());
   return CLOSE_VERB.test(origin.text);
@@ -138,7 +142,7 @@ export function mayBeClose(origin: TurnOrigin, ticket: string): boolean {
 
 export function speaksAgainstClose(origin: TurnOrigin, ticket: string): boolean {
   if (origin.kind !== 'kevin_telegram' || origin.tapped === true) return false;
-  if (!AGAINST.test(origin.text) && !asksOrQuotes(origin.text)) return false;
+  if (!speaksAgainst(origin.text) && !asksOrQuotes(origin.text)) return false;
   return CLOSE_VERB.test(origin.text) || ticketIds(origin.text).has(ticket.toUpperCase());
 }
 
