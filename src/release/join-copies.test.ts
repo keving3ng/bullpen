@@ -35,7 +35,7 @@ test('BULLPEN-678: the copies a release join brings in are not main\'s work, and
   git('merge', '--quiet', '-s', 'ours', '-m', JOIN_SUBJECT, 'candidate');
   const joined = git('rev-parse', 'HEAD');
   const runner = createGitRunner();
-  assert.deepEqual((await mainCommitsSince(runner, seed, base)).map(({ sha }) => sha), [held, shipped, joined]);
+  assert.deepEqual((await mainCommitsSince(runner, seed, base)).items.map(({ sha }) => sha), [held, shipped, joined]);
   assert.deepEqual(await commitsNaming(runner, seed, 'BULLPEN-2'), [shipped]);
   git('checkout', '--quiet', '-b', 'work', 'main');
   const real = commit('work', 'BULLPEN-3: real');

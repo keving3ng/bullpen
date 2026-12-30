@@ -265,6 +265,16 @@ test('BULLPEN-609: a run on a ticket whose work is already on main is told to ch
   assert.match(prompt, /do only what is left/);
 });
 
+test('BULLPEN-775: a run whose ticket is named by more commits than the 10 listed is told there are more', async () => {
+  for (const [count, more] of [[10, false], [11, true]] as const) {
+    const stdout = Array.from({ length: count }, (_, index) => `${String(index).padStart(40, 'd')}\x00step ${index}\x00`).join('');
+    const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, gitResult: (args) => (args.includes('--extended-regexp') ? { code: 0, stdout } : undefined) });
+    await dispatchAndWait(h);
+    const prompt = h.spawns[0]?.args[1] ?? '';
+    assert.deepEqual([prompt.includes('step 9'), prompt.includes('step 10'), prompt.includes('- and more: only the newest 10 are listed')], [true, false, more], String(count));
+  }
+});
+
 test('BULLPEN-228: a shadow trial waiting on data is parked as waiting_for_results with its check date, and a real blocker stays blocked', async () => {
   const waiting = { check_after: '2027-01-04T12:00:00Z', metric: 'shadow trial agreement rate', closes_when: 'a week of readings' };
   const trial = { status: 'blocked', summary: 'trial running', evidence: {}, blocker_reason: 'the shadow trial is still collecting data', blocker_cause: 'verification', waiting };

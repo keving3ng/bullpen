@@ -30,7 +30,7 @@ export async function commitsNaming(git: GitRunner, seedDir: string, ticket: str
 }
 
 async function mergeFlags(git: GitRunner, repo: string, sha: string): Promise<string[] | undefined> {
-  const parents = (await runInSeed(git, repo, ['rev-list', '--parents', '-n', '1', sha])).trim().split(' ').length - 1;
+  const parents = (await runInSeed(git, repo, ['rev-list', '--parents', '--no-walk', sha])).trim().split(' ').length - 1;
   if (parents > 2) return undefined;
   return parents > 1 ? ['--remerge-diff'] : [];
 }

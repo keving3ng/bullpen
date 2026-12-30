@@ -109,6 +109,7 @@ interface Setup {
   auth?: ClaudeAuth | undefined;
   tickets?: Record<string, FakeTicket>;
   subjects?: string[];
+  commitsCutAt?: number;
   autonomy?: Array<boolean | Error>;
   outcome?: ReleaseRunOutcome;
   runUntilAborted?: boolean;
@@ -343,7 +344,7 @@ function setup(options: Setup = {}) {
       return answer;
     },
     isTrustedAnchor: async (candidate) => candidate.createdBy === 'human',
-    commitsSince: async () => (options.subjects ?? SUBJECTS).map((subject, index) => ({ sha: shaOf(index), subject })),
+    commitsSince: async () => ({ items: (options.subjects ?? SUBJECTS).map((subject, index) => ({ sha: shaOf(index), subject })), ...(options.commitsCutAt === undefined ? {} : { cutAt: options.commitsCutAt }) }),
     run: async (input, signal) => {
       runs.push(input);
       if (options.testRun !== undefined) input.onTestsFailed?.(options.testRun);
@@ -431,6 +432,13 @@ test('BULLPEN-366: a start that holds names its gate in one event, logged again 
     const gates = listEvents(h.db, 0, 50).filter((entry) => entry.payload['stage'] === 'release_gate').map((entry) => entry.payload['gate']);
     assert.deepEqual(gates, expected, name);
   }
+});
+
+test('BULLPEN-775: a list of main cut at its bound starts no release and is reported once', async () => {
+  const h = setup({ commitsCutAt: 50 });
+  await h.beats(3);
+  const errors = listEvents(h.db, 0, 50).filter((entry) => entry.kind === 'error').map((entry) => entry.payload['stage']);
+  assert.deepEqual([h.runs.length, errors], [0, ['release_range_unread']]);
 });
 
 test('silent gate: a credential that comes back empty is logged and leaves the release unstarted', async () => {

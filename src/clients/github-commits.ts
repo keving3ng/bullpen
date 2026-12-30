@@ -1,10 +1,8 @@
 import { isRecord } from '../errors.js';
-import { GITHUB_PAGE_SIZE } from './github-pages.js';
+import { GITHUB_PAGE_SIZE, pagedItems } from './github-pages.js';
+import { githubRequester } from './github-request.js';
 import { slugText } from './github-pulls.js';
 import type { RepoSlug } from './github-pulls.js';
-
-const GITHUB_API = 'https://api.github.com';
-const TIMEOUT_MS = 15_000;
 
 export interface CommitQuery {
   slug: RepoSlug;
@@ -18,19 +16,17 @@ export interface NewestCommits {
   newest: number;
 }
 
-function ownCommits(raw: unknown): string[] {
-  if (!Array.isArray(raw)) throw new Error('GitHub commit list is not a list');
-  return raw.flatMap((commit) => (isRecord(commit) && typeof commit['sha'] === 'string' && Array.isArray(commit['parents']) && commit['parents'].length < 2
+function ownCommits(listed: readonly unknown[]): string[] {
+  return listed.flatMap((commit) => (isRecord(commit) && typeof commit['sha'] === 'string' && Array.isArray(commit['parents']) && commit['parents'].length < 2
     ? [commit['sha']] : []));
 }
 
 export async function listNewestOwnCommits(fetchFn: typeof fetch, { slug, token, until, path }: CommitQuery): Promise<NewestCommits> {
-  const query = new URLSearchParams({ sha: 'main', until, per_page: String(GITHUB_PAGE_SIZE), ...(path === undefined ? {} : { path }) });
-  const response = await fetchFn(`${GITHUB_API}/repos/${slugText(slug)}/commits?${query.toString()}`, {
-    headers: { authorization: `Bearer ${token}`, accept: 'application/vnd.github+json', 'user-agent': 'bullpen-okr' },
-    signal: AbortSignal.timeout(TIMEOUT_MS),
-  });
-  if (!response.ok) throw new Error(`GitHub commit list failed with ${response.status}`);
-  const listed: unknown = await response.json();
-  return { own: ownCommits(listed), newest: Array.isArray(listed) ? listed.length : 0 };
+  const query = new URLSearchParams({ sha: 'main', until, ...(path === undefined ? {} : { path }) });
+  const listed: unknown[] = [];
+  for await (const commit of pagedItems(githubRequester({ fetch: fetchFn }, token), `/repos/${slugText(slug)}/commits?${query.toString()}`)) {
+    listed.push(commit);
+    if (listed.length === GITHUB_PAGE_SIZE) break;
+  }
+  return { own: ownCommits(listed), newest: listed.length };
 }

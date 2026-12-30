@@ -156,7 +156,7 @@ export function createTicketStartGate(deps: TicketStartGateDeps): TicketStartGat
   }
 
   async function findUnrecorded(ticket: string, fingerprint: string): Promise<TicketStart | undefined> {
-    const latest = (await keg.list()).find((start) => start.ticket === ticket && start.fingerprint === fingerprint);
+    const latest = (await keg.list()).items.find((start) => start.ticket === ticket && start.fingerprint === fingerprint);
     if (latest === undefined || latest.state === 'superseded' || isTicketStartRecorded(db, latest.id)) return undefined;
     return latest;
   }
@@ -197,7 +197,7 @@ export function createTicketStartGate(deps: TicketStartGateDeps): TicketStartGat
     },
     async deniedOrWaitingAtKeg(ticket) {
       try {
-        return (await keg.list()).some((start) => start.ticket === ticket && (start.state === 'denied' || start.state === 'pending'));
+        return (await keg.list()).items.some((start) => start.ticket === ticket && (start.state === 'denied' || start.state === 'pending'));
       } catch (error) {
         logError('ticket_start_list', ticket, error);
         return true;

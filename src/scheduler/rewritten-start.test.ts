@@ -28,7 +28,7 @@ async function candidateOf(name: string, workbenchProject: string, fields: Parti
   } as unknown as WorkbenchClient;
   const gate = createTicketStartGate({
     notify: async () => 'sent', db, redactor, workbench, now: () => NOW,
-    keg: { request: async () => start, get: async () => start, list: async () => [] },
+    keg: { request: async () => start, get: async () => start, list: async () => ({ items: [] }) },
   });
   await gate.ask(ticket.id, start.fingerprint);
   const status = await gate.status(ticket);

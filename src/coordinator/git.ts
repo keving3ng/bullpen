@@ -1,5 +1,7 @@
 import { execFile } from 'node:child_process';
 import type { ExecFileOptions } from 'node:child_process';
+import { firstOfMore } from '../clients/bounded.js';
+import type { Bounded } from '../clients/bounded.js';
 import type { CoordUser } from '../config.js';
 import type { GitRunner } from './worktree.js';
 
@@ -9,6 +11,23 @@ const MAX_BUFFER_BYTES = 10 * 1024 * 1024;
 const NO_HOOKS_ARGS = ['-c', 'core.hooksPath=/dev/null'];
 const NO_HOME = '/nonexistent';
 const NO_CONFIG_FILE = '/dev/null';
+
+const FIELD_END = '\0';
+const FIELD_END_FORMAT = '%x00';
+
+export interface BoundedLogQuery {
+  limit: number;
+  fields: readonly [string, string];
+  options?: readonly string[];
+}
+
+export async function boundedLog(readLog: (options: string[]) => Promise<string>, query: BoundedLogQuery): Promise<Bounded<[string, string]>> {
+  const { limit, fields, options = [] } = query;
+  const values = (await readLog(['-n', String(limit + 1), '-z', `--format=${fields.join(FIELD_END_FORMAT)}`, ...options])).split(FIELD_END);
+  const records: Array<[string, string]> = [];
+  for (let at = 0; at + 1 < values.length; at += fields.length) records.push([values[at] ?? '', values[at + 1] ?? '']);
+  return firstOfMore(records, limit);
+}
 
 export interface GitRunnerOptions {
   user?: CoordUser;

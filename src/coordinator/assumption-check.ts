@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { withTimeout } from '../async.js';
 import { WorkbenchError } from '../clients/workbench.js';
+import type { Bounded } from '../clients/bounded.js';
 import type { WorkbenchClient, WorkbenchTaskDetail, WorkbenchTicket } from '../clients/workbench.js';
 import { errorMessage } from '../errors.js';
 import { checkAssumptions, citedTicketIds, MISSING_STATUS } from '../triage/assumptions.js';
@@ -8,6 +9,7 @@ import type { AssumptionFinding, CitedTicket, MainCommit } from '../triage/assum
 import { fenceUntrusted } from '../untrusted.js';
 import { AWAITING_RELEASE_ACTION } from './finalize.js';
 import type { Decision } from './finalize.js';
+import { boundedLog } from './git.js';
 import type { GitRunner } from './worktree.js';
 
 export const ASSUMPTION_EVENT = 'assumption_check';
@@ -69,47 +71,51 @@ async function gitOutput(git: GitRunner, repoDir: string, args: string[]): Promi
   return result.stdout;
 }
 
-function commitsIn(stdout: string): (MainCommit & { message: string })[] {
-  return stdout.split('\x1e').map((entry) => entry.trim().split('\x1f'))
-    .filter(([sha]) => /^[0-9a-f]{7,40}$/.test(sha ?? ''))
-    .map(([sha, message]) => ({ sha: sha ?? '', subject: (message ?? '').split('\n')[0] ?? '', message: message ?? '' }));
+const logOfMain = (git: GitRunner, repoDir: string) => async (options: string[]): Promise<string> => gitOutput(git, repoDir, ['log', ...options, MAIN_REF]);
+
+async function ownCommits(git: GitRunner, repoDir: string, ticketId: string): Promise<Bounded<MainCommit>> {
+  const log = await boundedLog(logOfMain(git, repoDir), { limit: MAX_OWN_COMMITS, fields: ['%h', '%B'], options: ['--fixed-strings', `--grep=${ticketId}`] });
+  const named = new RegExp(`(?<![A-Za-z0-9_-])${ticketId}(?![A-Za-z0-9_-])`);
+  return { ...log, items: log.items.filter(([, message]) => named.test(message)).map(([sha, message]) => ({ sha, subject: message.split('\n')[0] ?? '' })) };
 }
 
-async function ownCommits(git: GitRunner, repoDir: string, ticketId: string): Promise<MainCommit[]> {
-  const stdout = await gitOutput(git, repoDir, ['log', '--format=%h%x1f%B%x1e', '--fixed-strings', `--grep=${ticketId}`, '-n', String(MAX_OWN_COMMITS), MAIN_REF]);
-  const named = new RegExp(`(?<![A-Za-z0-9_-])${ticketId}(?![A-Za-z0-9_-])`);
-  return commitsIn(stdout).filter((commit) => named.test(commit.message));
+async function recentCommits(git: GitRunner, repoDir: string): Promise<MainCommit[]> {
+  const log = await boundedLog(logOfMain(git, repoDir), { limit: MAX_RECENT_COMMITS, fields: ['%h', '%s'] });
+  return log.items.map(([sha, subject]) => ({ sha, subject }));
 }
 
 export interface AssumptionCheck {
   findings: AssumptionFinding[];
   unread: string[];
+  more?: string;
 }
 
 export async function runAssumptionCheck(input: { ticket: WorkbenchTicket; prefixes: readonly string[]; workbench: WorkbenchReads; git: GitRunner; repoDir: string }): Promise<AssumptionCheck> {
   const { ticket, git, repoDir, workbench } = input;
   const [own, recent, files] = await Promise.all([
     tryRead('commits naming the ticket', () => ownCommits(git, repoDir, ticket.id)),
-    tryRead('recent commits', async () => commitsIn(await gitOutput(git, repoDir, ['log', '--format=%h%x1f%s%x1e', '-n', String(MAX_RECENT_COMMITS), MAIN_REF]))),
+    tryRead('recent commits', () => recentCommits(git, repoDir)),
     tryRead('files on main', async () => (await gitOutput(git, repoDir, ['ls-tree', '-r', '-z', '--name-only', MAIN_REF])).split('\0').filter((path) => path !== '')),
   ]);
   const findings = checkAssumptions(ticket, {
     ticketPrefixes: input.prefixes,
     cited: workbench.cited.flatMap((read) => (read.value === undefined ? [] : [read.value])),
     openTickets: workbench.openTickets.value ?? [],
-    ownCommits: own.value ?? [],
+    ownCommits: own.value?.items ?? [],
     recentCommits: recent.value ?? [],
     repoFiles: files.value ?? [],
   });
   const unread = [own, recent, files, workbench.openTickets, ...workbench.cited].flatMap((read) => (read.why === undefined ? [] : [read.why]));
-  return { findings, unread };
+  const cutAt = own.value?.cutAt;
+  return { findings, unread, ...(cutAt === undefined ? {} : { more: `commits on main that mention ${ticket.id}: only the newest ${cutAt} were read, and more exist` }) };
 }
 
 export function assumptionNote(check: AssumptionCheck): string {
-  if (check.findings.length === 0) return '';
+  if (check.findings.length === 0 && check.more === undefined) return '';
   const lines = check.findings.map((finding) => `- ${finding.kind} (${finding.certainty}): ${finding.evidence}. Next: ${finding.next}.`);
   const unread = check.unread.length === 0 ? [] : [`- not checked, so unknown: ${check.unread.join('; ')}`];
-  return `\n${ASSUMPTIONS_HEADING}\n${PREAMBLE}\n${fenceUntrusted('workbench', [...lines, ...unread].join('\n'))}\n`;
+  const more = check.more === undefined ? [] : [`- ${check.more}`];
+  return `\n${ASSUMPTIONS_HEADING}\n${PREAMBLE}\n${fenceUntrusted('workbench', [...lines, ...more, ...unread].join('\n'))}\n`;
 }
 
 export function heldBefore(db: DatabaseSync, ticketId: string, fingerprint: string): boolean {

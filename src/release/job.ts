@@ -41,6 +41,7 @@ import type { ConfirmDeps } from './confirm.js';
 import type { CloseJudge } from './judge.js';
 import type { CloseOutcome } from './close.js';
 import { recordSelfDeploys } from './approval-rate.js';
+import type { Bounded } from '../clients/bounded.js';
 import type { MainCommit } from './history.js';
 import { LEFT_OPEN_OPTIONS } from './close-on-answer.js';
 import { chooseAnchor, decidedByKeg, KEG_VERDICT_STATES, kegReadiness, releaseTickets, releaseTitle, revertedTickets } from './plan.js';
@@ -265,7 +266,7 @@ export interface ReleaseJobDeps {
   autonomyAllowed: () => Promise<boolean>;
   usageRows?: UsageRowSink;
   isTrustedAnchor: (ticket: WorkbenchTicket) => Promise<boolean>;
-  commitsSince: (bundle: SeedBundle, base: string | undefined) => Promise<MainCommit[]>;
+  commitsSince: (bundle: SeedBundle, base: string | undefined) => Promise<Bounded<MainCommit>>;
   run: (input: Omit<ReleaseRunInput, 'dataDir' | 'user' | 'signal'>, signal: AbortSignal) => Promise<ReleaseRunOutcome>;
   readRecord: (path: string, ticket: string) => SelfDeployRecord | undefined;
   workspaceIds: () => string[];
@@ -443,6 +444,7 @@ export class ReleaseJob {
   private requestOpenedAfterLook = 0;
   private lastGate: string | undefined = undefined;
   private noCredentialHead: string | undefined = undefined;
+  private rangeUnreadHead: string | undefined = undefined;
   private swapCapLogged: string | undefined;
   private awaitingKevin: string | undefined;
   private accepted: { id: string; atMs: number } | undefined;
@@ -972,10 +974,18 @@ export class ReleaseJob {
     return of === undefined ? [] : unreworked(commits, of, blamedFor(this.deps.db, of, ''));
   }
 
+  private rangeUnread(head: string, base: string | undefined, cutAt: number): undefined {
+    if (this.rangeUnreadHead === head) return undefined;
+    this.rangeUnreadHead = head;
+    this.event('error', { stage: 'release_range_unread', head, message: `main has no commit ${base ?? 'recorded as live'} to count from, and holds more than the ${cutAt} commits read, so what this release would ship is unknown` });
+    return undefined;
+  }
+
   private async plan(bundle: SeedBundle, base: string | undefined, kegRows: readonly KegSelfDeployRow[]): Promise<Plan | undefined> {
     const live = base === undefined ? undefined : liveCandidateOf(this.deps.db, base);
     const alreadyLive = live?.picked ?? [];
-    const every = await this.deps.commitsSince(bundle, base);
+    const { items: every, cutAt } = await this.deps.commitsSince(bundle, base);
+    if (cutAt !== undefined) return this.rangeUnread(bundle.commit, base, cutAt);
     const commits = every.filter((commit) => !alreadyLive.includes(commit.sha) && !(alreadyLive.length > 0 && commit.subject === JOIN_SUBJECT));
     const subjects = commits.map((commit) => commit.subject);
     const tickets = releaseTickets(subjects);

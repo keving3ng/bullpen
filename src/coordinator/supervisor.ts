@@ -31,7 +31,7 @@ import { createReviewer } from '../selfdeploy/process.js';
 import type { ClaudeRunner } from '../selfdeploy/reviewer.js';
 import { lastSidePush } from './side-branch.js';
 import type { GuardedDeliveryHost, GuardedRun } from './guarded-delivery.js';
-import { createGitRunner } from './git.js';
+import { boundedLog, createGitRunner } from './git.js';
 import { clearSlotTempCommands, heldSlotUids, lowestFreeSlotUid, shareOwnFilesCommand, slotUidOfRun } from './slots.js';
 import { PR_REVIEW_OUTCOME, PR_REVIEW_STATUS, PrWatches } from './pr-watch.js';
 import { PrDelivery } from './pr-delivery.js';
@@ -65,6 +65,7 @@ import { ASSUMPTION_EVENT, assumptionNote, heldBefore, holdFor, isUrgent, readWo
 import type { WorkbenchReads } from './assumption-check.js';
 import { withTimeout } from '../async.js';
 import { priorEffectsNote, readFact } from './prior-effects.js';
+import type { Bounded } from '../clients/bounded.js';
 import { landedNote, loggedCommits, namingPattern, unreadableLandedNote, MAX_LANDED_COMMITS } from './landed-commits.js';
 import type { LandedCommit } from './landed-commits.js';
 import { commitStateAt } from '../release/still-present.js';
@@ -2908,7 +2909,7 @@ export class Supervisor {
     const checkDir = mkdtempSync(join(tmpdir(), PRIOR_EFFECTS_DIR_PREFIX));
     try {
       const commits = await withTimeout(this.landedCommits(run, checkDir), PRIOR_EFFECTS_TIMEOUT_MS, 'the read');
-      return landedNote(run.ticketId, commits.map((commit) => ({ ...commit, subject: this.deps.redactor.redact(commit.subject) })));
+      return landedNote(run.ticketId, { ...commits, items: commits.items.map((commit) => ({ ...commit, subject: this.deps.redactor.redact(commit.subject) })) });
     } catch (error) {
       this.runEvent(run, 'warn', { runId: run.runId, stage: 'landed_commits', message: errorMessage(error) });
       return unreadableLandedNote(run.ticketId);
@@ -2917,11 +2918,11 @@ export class Supervisor {
     }
   }
 
-  private async landedCommits(run: ActiveRun, checkDir: string): Promise<LandedCommit[]> {
-    const stdout = await this.logOfMain(run, checkDir, ['--extended-regexp', `--grep=${namingPattern(run.ticketId)}`, `--max-count=${MAX_LANDED_COMMITS}`, '-z', '--format=%H%x00%s']);
+  private async landedCommits(run: ActiveRun, checkDir: string): Promise<Bounded<LandedCommit>> {
+    const log = await boundedLog((options) => this.logOfMain(run, checkDir, options), { limit: MAX_LANDED_COMMITS, fields: ['%H', '%s'], options: ['--extended-regexp', `--grep=${namingPattern(run.ticketId)}`] });
     const commits: LandedCommit[] = [];
-    for (const { sha, text } of loggedCommits(stdout)) commits.push({ sha, subject: text, state: await this.landedState(checkDir, sha) });
-    return commits;
+    for (const [sha, subject] of log.items) commits.push({ sha, subject, state: await this.landedState(checkDir, sha) });
+    return { ...log, items: commits };
   }
 
   private async landedState(checkDir: string, sha: string): Promise<LandedCommit['state']> {

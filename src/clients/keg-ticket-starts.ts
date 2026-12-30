@@ -1,3 +1,5 @@
+import { servedUpTo } from './bounded.js';
+import type { Bounded } from './bounded.js';
 import { createKegRequester, KegError } from './keg.js';
 import { isRecord } from '../errors.js';
 
@@ -14,7 +16,7 @@ export interface TicketStart {
 export interface KegTicketStartsClient {
   request(ticket: string, fingerprint: string): Promise<TicketStart>;
   get(id: string): Promise<TicketStart>;
-  list(): Promise<TicketStart[]>;
+  list(): Promise<Bounded<TicketStart>>;
 }
 
 export interface KegTicketStartsOptions {
@@ -25,6 +27,7 @@ export interface KegTicketStartsOptions {
 }
 
 const TICKET_STARTS_PATH = '/api/ticket-starts';
+export const TICKET_STARTS_SERVED = 50;
 const STATES: readonly TicketStartState[] = ['pending', 'approved', 'denied', 'superseded'];
 const STATUS_BAD_RESPONSE = 502;
 const HTTP_NOT_FOUND = 404;
@@ -73,7 +76,7 @@ export function createKegTicketStartsClient(opts: KegTicketStartsOptions): KegTi
       const payload = await send({ method: 'GET', path: TICKET_STARTS_PATH, token: await opts.getToken() });
       const items = isRecord(payload) ? payload['items'] : undefined;
       if (!Array.isArray(items)) throw new KegError('keg ticket start list has no items', STATUS_BAD_RESPONSE);
-      return items.map(parseStart);
+      return servedUpTo(items.map(parseStart), TICKET_STARTS_SERVED);
     },
   };
 }

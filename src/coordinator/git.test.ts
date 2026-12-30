@@ -4,7 +4,7 @@ import { execFile, execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createGitRunner, gitExecOptions } from './git.js';
+import { boundedLog, createGitRunner, gitExecOptions } from './git.js';
 import { buildGitAuthEnv, buildHardenedGitAuthEnv, GITHUB_CREDENTIAL_HELPER } from './env.js';
 
 test('createGitRunner passes the extra env so git sees the credential helper config', async () => {
@@ -131,4 +131,16 @@ test('hardened token-bearing git: repo-planted hooks (hooks dir and core.hooksPa
     assert.equal(result.code, 0, `git ${args.join(' ')}: ${result.stderr}`);
   }
   assert.equal(planted(marker), '', 'no planted hook or fsmonitor ran');
+});
+
+test('BULLPEN-775: a bounded git log asks for one commit more than its bound, so a list of exactly that length is whole and a longer one says where it was cut', async () => {
+  const history = (count: number) => async (options: string[]): Promise<string> => {
+    const asked = Number(options[options.indexOf('-n') + 1]);
+    return Array.from({ length: Math.min(count, asked) }, (_, index) => `sha${index}\0subject ${index}\0`).join('');
+  };
+  const read = async (count: number): Promise<unknown> => boundedLog(history(count), { limit: 2, fields: ['%H', '%s'] });
+  const newest = [['sha0', 'subject 0'], ['sha1', 'subject 1']];
+  assert.deepEqual(await read(0), { items: [] });
+  assert.deepEqual(await read(2), { items: newest });
+  assert.deepEqual(await read(3), { items: newest, cutAt: 2 });
 });
