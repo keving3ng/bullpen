@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { slotUidsFrom } from '../config.js';
+import type { CoordExec } from './coord-exec.js';
 import { AWAITING_DEPLOY_STATUS } from '../store/runs.js';
 
 export function heldSlotUids(db: DatabaseSync): number[] {
@@ -50,6 +51,8 @@ export function shareOwnFilesCommand(dirs: readonly string[], uid: number): stri
 }
 
 const SHARED_TEMP_DIRS = ['/tmp', '/var/tmp', '/dev/shm'];
+const VANISHED_ENTRY = ': No such file or directory';
+const CLEAR_ATTEMPTS = 10;
 
 export function clearSlotTempCommands(uid: number): string[][] {
   const owned = ['find', ...SHARED_TEMP_DIRS, '-ignore_readdir_race', '-mindepth', '1'];
@@ -57,4 +60,18 @@ export function clearSlotTempCommands(uid: number): string[][] {
     [...owned, '-maxdepth', '1', '-user', String(uid), '-exec', 'rm', '-rf', '--', '{}', '+'],
     [...owned, '-user', String(uid), '-delete'],
   ];
+}
+
+function onlyEntriesVanished(stderr: string): boolean {
+  const lines = stderr.trim().split('\n');
+  return lines.every((line) => line.endsWith(VANISHED_ENTRY));
+}
+
+export async function clearFailure(exec: CoordExec, command: string[], cwd: string): Promise<string | undefined> {
+  for (let attempt = 1; ; attempt += 1) {
+    const result = await exec(command, cwd);
+    if (result.code === 0) return undefined;
+    const isRetried = result.spawnError === undefined && onlyEntriesVanished(result.stderr) && attempt < CLEAR_ATTEMPTS;
+    if (!isRetried) return result.spawnError ?? (result.stderr.trim() || `exit ${result.code}`);
+  }
 }

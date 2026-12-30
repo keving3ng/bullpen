@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 
 function replayFixture(path) {
   if (path === undefined || path === '') return;
@@ -31,4 +31,17 @@ echoCommand(process.env.FAKE_CLAUDE_ECHO);
 writeResult(process.env.FAKE_CLAUDE_RESULT, process.env.BULLPEN_RESULT_FILE);
 const exitCode = Number(process.env.FAKE_CLAUDE_EXIT ?? '0');
 const delayMs = Number(process.env.FAKE_CLAUDE_DELAY_MS ?? '0');
-setTimeout(() => process.stdout.write('', () => process.exit(exitCode)), delayMs);
+const holdUntil = process.env.FAKE_CLAUDE_HOLD_UNTIL;
+const HOLD_LIMIT_MS = 60_000;
+const HOLD_POLL_MS = 20;
+const heldSince = Date.now();
+
+function exitOnceReleased() {
+  if (holdUntil !== undefined && !existsSync(holdUntil) && Date.now() - heldSince < HOLD_LIMIT_MS) {
+    setTimeout(exitOnceReleased, HOLD_POLL_MS);
+    return;
+  }
+  process.stdout.write('', () => process.exit(exitCode));
+}
+
+setTimeout(exitOnceReleased, delayMs);

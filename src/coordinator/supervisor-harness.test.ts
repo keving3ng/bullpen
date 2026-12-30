@@ -147,6 +147,7 @@ export interface FakeOptions {
   askWithImages?: (question: Parameters<NonNullable<SupervisorDeps['askWithImages']>>[0], h: { wbCalls: WbCall[] }) => Promise<string>;
   exit?: number;
   delayMs?: number | number[];
+  holdUntil?: string;
   echo?: string;
   heartbeatError?: number;
   claimFails?: boolean | 'unreachable';
@@ -458,6 +459,7 @@ function fixtureEnv(options: FakeOptions, spawnCount = 1): Record<string, string
   if (options.rawResult !== undefined) env['FAKE_CLAUDE_RESULT'] = options.rawResult;
   if (options.exit !== undefined) env['FAKE_CLAUDE_EXIT'] = String(options.exit);
   if (options.delayMs !== undefined) env['FAKE_CLAUDE_DELAY_MS'] = String([options.delayMs].flat().slice(0, spawnCount).at(-1));
+  if (options.holdUntil !== undefined) env['FAKE_CLAUDE_HOLD_UNTIL'] = options.holdUntil;
   if (options.echo !== undefined) env['FAKE_CLAUDE_ECHO'] = options.echo;
   if (options.ignoreSigterm === true) env['FAKE_CLAUDE_IGNORE_SIGTERM'] = '1';
   return env;

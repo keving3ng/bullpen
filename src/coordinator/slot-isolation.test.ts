@@ -4,6 +4,8 @@ import { chmodSync, chownSync, existsSync, lstatSync, mkdirSync, mkdtempSync, re
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import type { TestContext } from 'node:test';
+import { setTimeout } from 'node:timers/promises';
 import type { CoordUser } from '../config.js';
 import { realFsOps } from '../fs-ops.js';
 import { prepareDataDirs } from '../isolation.js';
@@ -13,12 +15,12 @@ import { createCoordExec } from './coord-exec.js';
 import { createGitRunner } from './git.js';
 import type { SeedBundle, SeedInput } from './guarded-push.js';
 import { buildWorkspace } from './reporter/container-files.js';
-import { BLOCKED_RESULT, DONE_RESULT, QUEUE_DISPATCH, TICKET_ID, dispatchAndWait, makeHarness, waitFor } from './supervisor-harness.test.js';
+import { BLOCKED_RESULT, DONE_RESULT, QUEUE_DISPATCH, TICKET_ID, dispatchAndWait, makeHarness } from './supervisor-harness.test.js';
 import type { Harness } from './supervisor-harness.test.js';
 
 const COORD: CoordUser = { uid: 61_001, gid: 61_001 };
 const SLOT_BASE = 61_101;
-const RUN_MS = 4_000;
+const SPAWN_POLL_MS = 10;
 const DEEP_LEVELS = 3_000;
 const MAKE_DEEP_TREE = `
 const { mkdirSync } = require('node:fs');
@@ -66,6 +68,19 @@ function rootHarness(options: Partial<Parameters<typeof makeHarness>[0]> = {}): 
   return h;
 }
 
+function runGate(t: TestContext): { path: string; open: () => void } {
+  const dir = mkdtempSync('/srv/bullpen-gate-');
+  chmodSync(dir, 0o755);
+  const path = join(dir, 'open');
+  const open = (): void => writeFileSync(path, '');
+  t.after(open);
+  return { path, open };
+}
+
+async function spawned(h: Harness, count: number, signal: AbortSignal): Promise<void> {
+  while (h.spawns.length < count) await setTimeout(SPAWN_POLL_MS, undefined, { signal });
+}
+
 function isRunning(pid: number): boolean {
   const stat = `/proc/${pid}/stat`;
   return existsSync(stat) && !/\) [ZX] /.test(readFileSync(stat, 'utf8'));
@@ -76,7 +91,8 @@ test('BULLPEN-717: what a slot user left running or in shared temp folders is go
     t.diagnostic('needs root to switch users: the Docker test stage runs it, a release test run as the coordinator cannot');
     return;
   }
-  const h = rootHarness({ delayMs: RUN_MS });
+  const gate = runGate(t);
+  const h = rootHarness({ holdUntil: gate.path });
   const slot = { uid: SLOT_BASE, gid: COORD.gid };
   const left = spawn('sleep', ['60'], { uid: slot.uid, gid: slot.gid, cwd: '/', detached: true, stdio: 'ignore' });
   const kept = join(h.dataDir, 'kept-note');
@@ -86,12 +102,13 @@ test('BULLPEN-717: what a slot user left running or in shared temp folders is go
   for (const path of planted) assert.equal(succeeds(slot, `mkdir -p '${path}/sub' && echo x > '${path}/sub/file' && ln -s '${kept}' '${path}/link' && chmod 000 '${path}/sub'`), true, path);
 
   const run = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH });
-  await waitFor(() => h.spawns.length === 1);
+  await spawned(h, 1, t.signal);
   assert.equal(h.spawns[0]?.user?.uid, slot.uid);
   assert.equal(isRunning(left.pid ?? 0), false);
   for (const path of planted) assert.equal(existsSync(path), false, path);
   const during = `/tmp/bullpen-during-${process.pid}`;
   assert.equal(succeeds(slot, `echo x > '${during}'`), true);
+  gate.open();
 
   await h.sup.whenIdle(run.runId ?? '');
   assert.equal(existsSync(during), false);
@@ -164,11 +181,12 @@ test('BULLPEN-717: one slot run cannot reach another’s files or environment, a
     t.diagnostic('needs root to switch users: the Docker test stage runs it, a release test run as the coordinator cannot');
     return;
   }
-  const h = rootHarness({ delayMs: RUN_MS });
+  const gate = runGate(t);
+  const h = rootHarness({ holdUntil: gate.path });
   const first = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH });
-  await waitFor(() => h.spawns.length === 1);
+  await spawned(h, 1, t.signal);
   const second = await h.sup.dispatch({ project: 'second', ticket: 'POUR-8', directiveId: 0, ...QUEUE_DISPATCH });
-  await waitFor(() => h.spawns.length === 2);
+  await spawned(h, 2, t.signal);
   const [spawnedA, spawnedB] = h.spawns;
   const userA = spawnedA?.user ?? COORD;
   const userB = spawnedB?.user ?? COORD;
@@ -192,6 +210,7 @@ test('BULLPEN-717: one slot run cannot reach another’s files or environment, a
   const checkout = { repo: 'r', worktreeDir: spawnedB?.cwd ?? '', resultFile: '', noteDirs: { project: join(h.dataDir, 'none'), shared }, git: createGitRunner({ user: userB }), exec: createCoordExec(userB), user: userB, withRepoLock: async <T>(operation: () => Promise<T>): Promise<T> => operation() };
   assert.deepEqual((await buildWorkspace(checkout)).notes?.map((note) => note.name), ['b.md'], 'a note its running owner has not shared yet is left out');
 
+  gate.open();
   await Promise.all([h.sup.whenIdle(first.runId ?? ''), h.sup.whenIdle(second.runId ?? '')]);
   for (const user of [userA, userB, COORD]) {
     for (const name of ['a.md', 'b.md']) assert.equal(succeeds(user, `cat '${shared}/${name}' >/dev/null && echo more >> '${shared}/${name}'`), true, `uid ${user.uid} ${name}`);
