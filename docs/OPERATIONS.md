@@ -1331,6 +1331,22 @@ and an env allowlist (Claude OAuth token, GitHub token via credential helper, gi
 (BULLPEN-576: GET reads of Workbench pages, with no Workbench token), `PATH`).
 Nothing `BAO_*`, `TELEGRAM_*`, a Workbench token or a raw `KEG_TOKEN`.
 
+**The question-check and release tokens (BULLPEN-554).** `workbench-question-token` and
+`bullpen-release-workbench-token` can be read with Bullpen's secret-store login. The role id is not secret, so the file
+named by `BAO_SECRET_ID_FILE` is what protects them: it and its folder must belong to root with no access for anyone
+else. Bullpen does not set or check that itself, except for `codexer` before each ChatGPT run. Checked on 2026-12-30
+from inside a live coordinator run (uid 1001, no capabilities): the folder, the file, Bullpen's environment and the
+database were all refused, and no process that user could inspect had a `BAO_*` variable. Leon's and the release
+reviewer's sessions run as root, but with no shell or file tools. To check every agent user, run this on the Jonas host.
+It prints no secret, and every line must say `denied`:
+
+```bash
+docker exec -u 0 bullpen sh -c 'test -s "$BAO_SECRET_ID_FILE"' || echo "no login file: the check below proves nothing"
+for uid in 1001 1002 1003 1004 1005 1006 1007 1008 1009; do
+  docker exec -u "$uid:$uid" bullpen sh -c 'if head -c 1 "$BAO_SECRET_ID_FILE" >/dev/null 2>&1; then echo "$(id -u) CAN READ IT"; else echo "$(id -u) denied"; fi'
+done
+```
+
 Lifetime: nothing a coordinator starts outlives its run. Bullpen SIGKILLs every uid-1001 process
 (a shell `kill -KILL -1` run as coord). It does this at boot, both before and after the
 interrupted runs are reconciled, and at each run end when no other run is active, both before
