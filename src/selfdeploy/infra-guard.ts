@@ -31,19 +31,17 @@ const GUARD_FILES: ReadonlySet<string> = new Set([
   'src/store/redact.ts',
   'src/release/create.ts',
   'src/release/run-as.ts',
-  'Dockerfile',
-  '.dockerignore',
-  '.npmrc',
-  'package-lock.json',
-  'tsconfig.json',
   'web/tsconfig.json',
   'scripts/build-web.mjs',
 ]);
 const TOKEN_LINE = 'github-token-infra-branches|INFRA_BRANCH_TOKEN_SECRET|branchToken|deniedPaths|guardedPush';
 const REVIEWER_KEY_LINE = 'getReviewerKey|[Aa]ttest|keg-reviewer|REVIEWER_KEY';
 const VAULT_LOGIN_LINE = 'BAO_ROLE_ID|BAO_SECRET_ID|baoRoleId|baoSecretIdFile|readSecretId|createSecretReader|auth/approle|/v1/kv/';
-const TEST_IMPORT_LINE = `(from|import)[ (]*['"][^'"]*\\.test(\\.js)?['"]`;
-const PACKAGE_BUILD_LINE = '"(build|prebuild|postbuild|preinstall|install|postinstall|prepare|start|type)":';
+const PACKAGE_MANIFEST = 'package.json';
+const CANNOT_REACH_THE_IMAGE = /^(?:src|web|test|scripts|docs)\/|^(?:eslint\.config\.mjs|knip\.json|LICENSE|[^/]+\.md)$/;
+const CHANGES_WHAT_AN_IMPORT_LOADS = /(?:^|\/)node_modules\/|\/package\.json$/;
+const HARMLESS_MANIFEST_KEYS: ReadonlySet<string> = new Set(['name', 'version', 'description', 'license', 'private', 'engines']);
+const HARMLESS_SCRIPTS: ReadonlySet<string> = new Set(['test', 'test:affected', 'test:linux', 'test:all', 'lint', 'knip', 'self-deploy', 'start']);
 const SENDER_LINE = 'submitSelfDeploy|submitOrRefuse|createKegRequester|/self-deploys|SELF_DEPLOYS_(LIST_)?PATH';
 const RAW_FETCH_LINE = `(^|[^.A-Za-z_'"/-])fetch([^A-Za-z_'"]|$)|globalThis\\.fetch`;
 const RELEASE_PATHS = ['--', 'src/selfdeploy', 'src/release', ':(exclude)*.test.ts'];
@@ -54,14 +52,37 @@ async function namesIn(git: GitRunner, args: string[]): Promise<string[]> {
   return (await git(args)).split('\0').map((name) => name.trim()).filter((name) => name !== '');
 }
 
+function withoutHarmlessScripts(key: string, value: unknown): unknown {
+  if (key !== 'scripts' || !isRecord(value)) return value;
+  return Object.entries(value).filter(([name]) => !HARMLESS_SCRIPTS.has(name));
+}
+
+function partsThatShapeTheImage(manifest: string): string {
+  const parsed: unknown = JSON.parse(manifest);
+  if (!isRecord(parsed)) throw new Error('package.json is not an object');
+  const shaping = Object.entries(parsed).filter(([key]) => !HARMLESS_MANIFEST_KEYS.has(key));
+  return JSON.stringify(shaping.map(([key, value]) => [key, withoutHarmlessScripts(key, value)]));
+}
+
+async function manifestShapesTheImageAnew(git: GitRunner, live: string, commit: string): Promise<boolean> {
+  const partsAt = async (ref: string): Promise<string> => partsThatShapeTheImage(await git(['show', `${ref}:${PACKAGE_MANIFEST}`]));
+  return (await partsAt(live)) !== (await partsAt(commit));
+}
+
+async function shapesTheImage(git: GitRunner, live: string, commit: string, path: string): Promise<boolean> {
+  if (GUARD_FILES.has(path) || CHANGES_WHAT_AN_IMPORT_LOADS.test(path)) return true;
+  if (path === PACKAGE_MANIFEST) return manifestShapesTheImageAnew(git, live, commit);
+  return !CANNOT_REACH_THE_IMAGE.test(path);
+}
+
 export async function infraGuardChanges(git: GitRunner, live: string, commit: string): Promise<string[]> {
   const changed = await namesIn(git, [...CHANGED_NAMES, live, commit]);
   const linesMatching = (pattern: string, paths: string[]): Promise<string[]> => namesIn(git, [...CHANGED_NAMES, `-G${pattern}`, live, commit, ...paths]);
-  const guarded = changed.filter((path) => GUARD_FILES.has(path));
-  const sensitiveLines = await linesMatching(`${TOKEN_LINE}|${SENDER_LINE}|${REVIEWER_KEY_LINE}|${VAULT_LOGIN_LINE}|${TEST_IMPORT_LINE}`, SOURCE_PATHS);
-  const buildLines = await linesMatching(PACKAGE_BUILD_LINE, ['--', 'package.json']);
+  const guarded: string[] = [];
+  for (const path of changed) if (await shapesTheImage(git, live, commit, path)) guarded.push(path);
+  const sensitiveLines = await linesMatching(`${TOKEN_LINE}|${SENDER_LINE}|${REVIEWER_KEY_LINE}|${VAULT_LOGIN_LINE}`, SOURCE_PATHS);
   const rawFetches = await linesMatching(RAW_FETCH_LINE, RELEASE_PATHS);
-  return [...new Set([...guarded, ...sensitiveLines, ...buildLines, ...rawFetches])];
+  return [...new Set([...guarded, ...sensitiveLines, ...rawFetches])];
 }
 
 type LiveCommits = () => Promise<ReadonlyArray<string | undefined>>;

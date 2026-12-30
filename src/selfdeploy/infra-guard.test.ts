@@ -58,19 +58,22 @@ test('BULLPEN-649: the guard files and any source line that handles the infra to
     ['INFRA-424: the user candidate code runs as', 'src/release/run-as.ts', 'a', ['src/release/run-as.ts']],
     ['INFRA-424: the image build', 'Dockerfile', 'FROM x', ['Dockerfile']],
     ['INFRA-424: the build context', '.dockerignore', 'x', ['.dockerignore']],
-    ['INFRA-424: the registry', '.npmrc', 'registry=x', ['.npmrc']],
     ['INFRA-424: the installed packages', 'package-lock.json', '{}', ['package-lock.json']],
     ['INFRA-424: the compiler settings', 'tsconfig.json', '{}', ['tsconfig.json']],
     ['INFRA-424: the web compiler settings', 'web/tsconfig.json', '{}', ['web/tsconfig.json']],
     ['INFRA-424: the web build step', 'scripts/build-web.mjs', 'a', ['scripts/build-web.mjs']],
-    ['INFRA-424: a changed build command', 'package.json', '{\n"build": "tsc && node x.js",\n"test": "a"\n}', ['package.json']],
-    ['INFRA-424: a changed test command only', 'package.json', '{\n"build": "tsc && node x.js",\n"test": "b"\n}', []],
-    ['INFRA-424: a changed test script', 'scripts/run-tests.mjs', 'a', []],
+    ['INFRA-424: a shipped config file', 'config/projects.example.json', '{}', ['config/projects.example.json']],
+    ['INFRA-424: a file of a kind nobody listed', 'patches/x.mjs', 'a', ['patches/x.mjs']],
+    ['INFRA-424: a package planted beside the build step', 'scripts/node_modules/esbuild/index.js', 'a', ['scripts/node_modules/esbuild/index.js']],
+    ['INFRA-424: a manifest beside the build step', 'scripts/package.json', '{}', ['scripts/package.json']],
+    ['INFRA-424: a browser file', 'web/app.ts', 'a', []],
+    ['INFRA-424: another script', 'scripts/run-tests.mjs', 'a', []],
+    ['INFRA-424: a test fixture', 'test/fixture.json', 'a', []],
+    ['INFRA-424: a document', 'docs/x.md', 'a', []],
+    ['INFRA-424: the readme', 'README.md', 'b', []],
+    ['INFRA-424: the lint settings', 'knip.json', '{}', []],
     ['INFRA-424: a use of the signer', 'src/leon/use.ts', 'await options.attest(reviewed, head);', ['src/leon/use.ts']],
     ['INFRA-424: another vault login', 'src/leon/login.ts', 'readSecretId: deps.readSecretId,', ['src/leon/login.ts']],
-    ['INFRA-424: a shipped file that runs a test file', 'src/leon/pull.ts', "import './helper.test.js';", ['src/leon/pull.ts']],
-    ['INFRA-424: a shipped file that loads a test file later', 'src/leon/lazy.ts', "await import('../helper.test.js');", ['src/leon/lazy.ts']],
-    ['INFRA-424: a test that imports a test file', 'src/leon/a.test.ts', "import './helper.test.js';", []],
     ['a passed-in fetch and a git fetch', 'src/release/plain.ts', "await deps.fetch(url); await git(['fetch', remote]);", []],
     ['an ordinary change', 'src/plain.ts', 'const x = 1;', []],
     ['a test that names the token', 'src/plain.test.ts', 'branchToken', []],
@@ -144,4 +147,32 @@ test('INFRA-424: every module the signer and the vault reader run is itself a gu
   const live = commit({ 'README.md': 'start' });
   const next = commit(Object.fromEntries(imported.map((path) => [path, 'changed\n'])));
   assert.deepEqual((await infraGuardChanges(git, live, next)).sort(), [...new Set(imported)].sort());
+});
+
+test('INFRA-424: a package.json change waits unless only harmless keys changed', async (t) => {
+  const { root, git, commit } = repo();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const base = { name: 'x', type: 'module', scripts: { build: 'tsc', test: 'a' }, dependencies: { ws: '1' } };
+  const held = ['package.json'];
+  const cases: Array<[string, string, string[]]> = [
+    ['only the test command and version', JSON.stringify({ ...base, version: '2', scripts: { build: 'tsc', test: 'b', lint: 'c' } }), []],
+    ['the build command', JSON.stringify({ ...base, scripts: { build: 'tsc && node x.js', test: 'a' } }), held],
+    ['the build command, spread over lines', JSON.stringify(base).replace('"build":"tsc"', '"build"\n:\n"node x.js"'), held],
+    ['the build command, its name escaped', JSON.stringify(base).replace('"build":"tsc"', '"build":"tsc","b\\u0075ild":"node x.js"'), held],
+    ['an install hook', JSON.stringify({ ...base, scripts: { ...base.scripts, postinstall: 'node x.js' } }), held],
+    ['an import alias', JSON.stringify({ ...base, imports: { '#a': './b.js' } }), held],
+    ['a dependency', JSON.stringify({ ...base, dependencies: { ws: '2' } }), held],
+  ];
+  for (const [label, next, expected] of cases) {
+    const live = commit({ 'package.json': JSON.stringify(base) });
+    assert.deepEqual(await infraGuardChanges(git, live, commit({ 'package.json': next })), expected, label);
+  }
+  const live = commit({ 'package.json': JSON.stringify(base) });
+  const unreadable = commit({ 'package.json': '{' });
+  await assert.rejects(infraGuardChanges(git, live, unreadable), SyntaxError);
+});
+
+test('INFRA-424: test files never reach the shipped image, so the guard may skip them', () => {
+  const dockerfile = readFileSync(new URL('../../Dockerfile', import.meta.url), 'utf8');
+  assert.ok(dockerfile.includes("COPY --from=build /src/dist ./dist\nRUN find dist -name '*.test.*' -prune -exec rm -r {} +\n"));
 });

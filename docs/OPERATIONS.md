@@ -1116,15 +1116,21 @@ changes:
 - one of the guard files: the push and token guards, the release and self-deploy senders, `src/secrets.ts`,
   `src/read-result.ts`, `src/store/redact.ts`, `src/errors.ts`, `src/selfdeploy/reviewer-attestation.ts`,
   `src/release/create.ts`, `src/release/run-as.ts`;
-- what builds the image: `Dockerfile`, `.dockerignore`, `.npmrc`, `package-lock.json`, `tsconfig.json`,
-  `web/tsconfig.json`, `scripts/build-web.mjs`, or a build or install script line in `package.json`;
+- `package.json`, unless only its `name`, `version`, `description`, `license`, `private`, `engines` or the `test`,
+  `test:affected`, `test:linux`, `test:all`, `lint`, `knip`, `self-deploy` or `start` script changed;
+- `scripts/build-web.mjs`, `web/tsconfig.json`, any other `package.json`, or anything in a `node_modules` folder;
+- any other file that is not under `src/`, `web/`, `test/`, `scripts/` or `docs/` and is not `eslint.config.mjs`,
+  `knip.json`, `LICENSE` or a top-level `*.md`. So `Dockerfile`, `.dockerignore`, `package-lock.json`, `tsconfig.json`,
+  `config/`, `keg.json` and any new kind of file wait;
 - a source line (not in a test) that names the infra token, `deniedPaths`, `guardedPush`, a release sender, the
-  self-deploys path, the reviewer key or its signing, or a vault login, or that imports a test file;
+  self-deploys path, the reviewer key or its signing, or a vault login;
 - a line under `src/selfdeploy/` or `src/release/` that uses the global `fetch`.
 
-A release ships all of main, so one such change holds every ticket in it. Tests, the other scripts and the other lines of
-`package.json` do not. This catches edits to the code that handles the key; it cannot stop other code in the root process
-from reading it, which only the review does. The live Bullpen checks this as it submits to Keg, so a release cannot
+A release ships all of main, so one such change holds every ticket in it. Test files are deleted from the built image,
+so they are not scanned. This is complete only for what builds the image. It is not complete for `src/`: any code there
+runs in the root process and could read the key without naming anything above, including by importing a computed path.
+Only the review catches that; holding every source change would hold nearly every release. The live Bullpen checks this
+as it submits to Keg, so a release cannot
 remove the rule for itself. It compares with both Keg's newest release and the last update that
 succeeded, and holds if it does not know both or cannot ask. The second: the reviewer marks the release `needs_kevin` with a reason, because the
 change clearly contradicts a documented design or a decision in its ticket, or removes a safeguard or destroys stored

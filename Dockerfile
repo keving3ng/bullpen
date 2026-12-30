@@ -67,6 +67,7 @@ COPY --from=test-user /tmp/tests-passed /tmp/tests-passed
 COPY --from=build /src/package.json /src/package-lock.json ./
 COPY --from=build /src/node_modules ./node_modules
 COPY --from=build /src/dist ./dist
+RUN find dist -name '*.test.*' -prune -exec rm -r {} +
 COPY config ./config
 
 RUN mkdir -p /data && chmod 0711 /data
