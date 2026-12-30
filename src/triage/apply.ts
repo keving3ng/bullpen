@@ -262,7 +262,7 @@ function changedFields(patch: Patch): ChangedField[] {
   return order.filter((field) => field in patch && patch[field] !== null);
 }
 
-function isVersionConflict(error: WorkbenchError): boolean {
+export function isVersionConflict(error: WorkbenchError): boolean {
   return error.status === VERSION_CONFLICT_STATUS && error.code !== undefined && VERSION_CONFLICT_CODES.includes(error.code);
 }
 

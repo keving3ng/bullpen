@@ -2,14 +2,16 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { DatabaseSync } from 'node:sqlite';
 import { WorkbenchError } from '../clients/workbench.js';
-import type { TicketBlocker, TicketState, WorkbenchTicket } from '../clients/workbench.js';
+import type { TicketBlocker, TicketState, WorkbenchTaskDetail, WorkbenchTicket } from '../clients/workbench.js';
 import type { Notice } from '../messaging/notifier.js';
 import { openDatabase } from '../store/db.js';
 import { appendEvent, listEvents } from '../store/events.js';
 import { Redactor } from '../store/redact.js';
 import { EXTERNAL_UNAPPROVED_REASON, ticketFingerprint } from './approval.js';
 import { OPUS } from '../models.js';
-import { createTriageTapHandler, handleTriageTap } from './tap.js';
+import { createTriageTapHandler, handleTriageTap, isOpenTriageQuestion } from './tap.js';
+import { runTriage } from './runner.js';
+import type { TriageRunDeps } from './runner.js';
 import { createWorkbenchClient } from '../clients/workbench.js';
 import { NO_CUTOVER } from '../creator-auth.js';
 import { refuseUnapprovedExternalTicket } from './approval.js';
@@ -183,17 +185,79 @@ test('the handler replies to Kevin, logs an ignored tap and reports a Workbench 
   assert.equal(listEvents(db, 0, 20).filter((event) => event.kind === 'error' && event.payload['stage'] === 'triage_tap').length, 1);
 });
 
-test('a ticket edited after triage blocked it is not touched by any tap: refused, only a comment', async () => {
-  for (const optionIndex of [0, 1]) {
+test('BULLPEN-742: a tap on a ticket edited after Tess asked is not applied, and the ticket goes back to triage', async () => {
+  const lifted = { off_kevin_list: { withdrawn: 'The ticket changed after Tess asked, so the question no longer stands; triage looks at it again.' } };
+  for (const [optionIndex, resolutionOwner, extra] of [[0, undefined, {}], [1, undefined, {}], [2, undefined, {}], [3, undefined, {}], [1, 'user', lifted]] as const) {
     const { db, calls } = setup();
     const id = blockedEvent(db, 'POUR-4', PROVENANCE_QUESTION, PROVENANCE_OPTIONS, true, 8);
-    const reply = await handleTriageTap({ db, redactor: new Redactor(), workbench: fakeWorkbench(calls, db) }, { eventId: id, optionIndex });
-    assert.match(reply ?? '', /Not applied: the ticket changed after Tess asked/);
-    assert.deepEqual(calls.updates, [], 'no PATCH: status and blocker stay');
+    const blocker = { cause: 'user_input', reason: PROVENANCE_QUESTION, ...(resolutionOwner === undefined ? {} : { resolutionOwner }) };
+    const recorded: string[] = [];
+    const recordKevinDecision = async (ticket: string): Promise<undefined> => { recorded.push(ticket); return undefined; };
+    const reply = await handleTriageTap({ db, redactor: new Redactor(), workbench: fakeWorkbench(calls, db, { blocker }), recordKevinDecision }, { eventId: id, optionIndex, messageId: 88 });
+    const option = PROVENANCE_OPTIONS[optionIndex] ?? '';
+    assert.equal(reply, `POUR-4: ${option}. Not applied: the ticket changed after Tess asked. Tess will triage it again.`);
+    assert.deepEqual(calls.updates, [['POUR-4', 9, { status: 'needs_spec', blocker: null, ...extra }]], `${option}: never ready or cancelled`);
     assert.match(calls.comments[0]?.[1] ?? '', /was not applied: the ticket changed after triage asked \(version 8, now 9\)/);
+    assert.deepEqual(recorded, [], 'an answer that was not applied is no decision');
     const answer = listEvents(db, 0, 10).find((event) => event.kind === 'triage_answer');
-    assert.equal(answer?.payload['result'], 'refused');
-    assert.equal(answer?.payload['version'], null);
+    assert.deepEqual([answer?.payload['result'], answer?.payload['version'], answer?.payload['fingerprint']], ['requeued', null, null]);
+  }
+});
+
+interface LiveTicket {
+  detail: WorkbenchTaskDetail;
+  blocker: TicketBlocker | undefined;
+}
+
+function liveWorkbench(live: LiveTicket, beforeUpdate: () => void = () => undefined): TriageRunDeps['workbench'] & TapWorkbench {
+  return {
+    listProjects: async () => [{ id: 'pour', name: 'pour', status: 'active' }],
+    listTasks: async () => [{ ...live.detail }],
+    listComments: async () => [],
+    listDecisions: async () => [],
+    getTicket: async () => ({ ...live.detail }),
+    getTicketState: async () => ({ ticket: { ...live.detail }, blocker: live.blocker }),
+    updateTicket: async (_id, version, patch) => {
+      beforeUpdate();
+      if (version !== live.detail.version) throw new WorkbenchError('stale', 409, 'stale_version');
+      const blocker = patch['blocker'] as { cause: string; reason: string } | null;
+      live.blocker = blocker === null ? undefined : { cause: blocker.cause, reason: blocker.reason };
+      live.detail = { ...live.detail, status: String(patch['status']), version: version + 1 };
+      return { ...live.detail };
+    },
+    claim: async () => { throw new Error('not claimed here'); },
+    release: async () => undefined,
+    comment: async () => undefined,
+  };
+}
+
+test('BULLPEN-742: a version bump before the tap, or while it is written, ends in a fresh question that Kevin can answer', async () => {
+  for (const bump of ['before the tap', 'during the write']) {
+    const db = openDatabase(':memory:');
+    const redactor = new Redactor();
+    const live: LiveTicket = {
+      detail: { ...ticketOf('POUR-4', 'needs_spec', 1), createdAt: 1, claimActive: false, workType: 'planned', dependsOn: [], externalSource: true },
+      blocker: undefined,
+    };
+    let bumpNow = false;
+    const edit = (): void => { live.detail = { ...live.detail, version: live.detail.version + 1 }; };
+    const workbench = liveWorkbench(live, () => { if (bumpNow) edit(); bumpNow = false; });
+    const triage = (): Promise<unknown> => runTriage({
+      db, redactor, workbench, questionCheck: async () => false, authCutover: async () => NO_CUTOVER, repoDocs: async () => [],
+      decide: async () => ({ submitted: { action: 'ready' }, failure: undefined }),
+    });
+    const openQuestions = (): number[] => listEvents(db, 0, 100).filter((event) => event.kind === 'triage' && isOpenTriageQuestion(db, { eventId: event.id, ticket: 'POUR-4' })).map((event) => event.id);
+    await triage();
+    const [first = 0] = openQuestions();
+    if (bump === 'before the tap') edit();
+    else bumpNow = true;
+    await handleTriageTap({ db, redactor, workbench }, { eventId: first, optionIndex: 0 });
+    assert.equal(live.detail.status, 'needs_spec', bump);
+    await triage();
+    const [second = 0, ...others] = openQuestions();
+    assert.deepEqual([live.detail.status, second > first, others], ['blocked', true, []], bump);
+    assert.match(await handleTriageTap({ db, redactor, workbench }, { eventId: second, optionIndex: 0 }) ?? '', /Moved to Ready/, bump);
+    assert.equal(live.detail.status, 'ready', bump);
   }
 });
 
@@ -206,6 +270,8 @@ test('a ticket blocked by a coordinator after Tess asked keeps that blocker and 
       await handleTriageTap({ db, redactor: new Redactor(), workbench: fakeWorkbench(calls, db, { blocker }) }, { eventId: id, optionIndex });
     }
     assert.deepEqual(calls.updates, []);
+    assert.equal(isOpenTriageQuestion(db, { eventId: id, ticket: 'POUR-4' }), true, 'BULLPEN-742: a refused tap is no answer');
+    assert.equal(calls.comments.length, 2, 'BULLPEN-742: the second tap is refused aloud, not ignored');
     const otherReason = setup();
     const id2 = blockedEvent(otherReason.db, 'POUR-4', question, [...options], provenance);
     await handleTriageTap({ db: otherReason.db, redactor: new Redactor(), workbench: fakeWorkbench(otherReason.calls, otherReason.db, { blocker: { cause: 'user_input', reason: 'Another question?' } }) }, { eventId: id2, optionIndex: 0 });

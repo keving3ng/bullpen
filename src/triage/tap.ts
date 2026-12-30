@@ -7,9 +7,10 @@ import type { TicketState, WorkbenchClient, WorkbenchTicket } from '../clients/w
 import type { Notifier } from '../messaging/notifier.js';
 import type { TriageTap } from '../messaging/triage-buttons.js';
 import { appendEvent } from '../store/events.js';
-import { kevinSaid, whenOnKevinsList } from '../off-kevin-list.js';
+import { kevinSaid, whenOnKevinsList, withdrawnBecause } from '../off-kevin-list.js';
 import type { Redactor } from '../store/redact.js';
 import type { OffKevinList } from '../off-kevin-list.js';
+import { isVersionConflict } from './apply.js';
 import { modelAtApproval, ticketFingerprint } from './approval.js';
 import { storedBlockedQuestion } from './events.js';
 import type { BlockedQuestion } from './events.js';
@@ -33,7 +34,7 @@ export interface TriageTapDeps {
   recordKevinDecision?: KevinDecisionRecorder;
 }
 
-type TapResult = 'ready' | 'cancelled' | 'needs_spec' | 'not_now' | 'refused';
+type TapResult = 'ready' | 'cancelled' | 'needs_spec' | 'not_now' | 'refused' | 'requeued';
 
 interface Answer {
   question: BlockedQuestion;
@@ -46,7 +47,7 @@ interface Answer {
 }
 
 function isAnswered(db: DatabaseSync, eventId: number): boolean {
-  const row = db.prepare("SELECT 1 AS hit FROM events WHERE kind = 'triage_answer' AND json_extract(payload, '$.triageEventId') = ? AND json_extract(payload, '$.result') != 'not_now'").get(eventId);
+  const row = db.prepare("SELECT 1 AS hit FROM events WHERE kind = 'triage_answer' AND json_extract(payload, '$.triageEventId') = ? AND json_extract(payload, '$.result') NOT IN ('not_now', 'refused')").get(eventId);
   return row !== undefined;
 }
 
@@ -121,14 +122,26 @@ async function refuseStale(deps: TriageTapDeps, state: TicketState, answer: Answ
   return { result: 'refused', updated: undefined };
 }
 
-function isStillTessQuestion(state: TicketState, answer: Answer): boolean {
-  if (answer.question.version === undefined || answer.question.version !== state.ticket.version) return false;
+const CHANGED_SINCE_ASKED = 'The ticket changed after Tess asked, so the question no longer stands; triage looks at it again.';
+
+async function requeueChanged(deps: TriageTapDeps, state: TicketState, answer: Answer): Promise<TapOutcome> {
+  const { id, version } = state.ticket;
+  const lifted = whenOnKevinsList(state, withdrawnBecause(deps.redactor, CHANGED_SINCE_ASKED));
+  await deps.workbench.updateTicket(id, version, { status: 'needs_spec', blocker: null, ...lifted });
+  const body = `Triage (Tess): Kevin's tap "${answer.option}" was not applied: the ticket changed after triage asked `
+    + `(version ${answer.question.version}, now ${version}). The ticket went back to triage, which looks at it again.`;
+  await deps.workbench.comment(id, body, NEXT_AGENT_NOTE);
+  return { result: 'requeued', updated: undefined };
+}
+
+function isBlockedOnQuestion(state: TicketState, answer: Answer): boolean {
   return state.blocker?.cause === USER_INPUT_CAUSE && state.blocker.reason === answer.question.question;
 }
 
 function applyAnswer(deps: TriageTapDeps, state: TicketState, answer: Answer): Promise<TapOutcome> {
   const boundVersion = answer.question.version;
-  if (boundVersion === undefined || !isStillTessQuestion(state, answer)) return refuseStale(deps, state, answer);
+  if (boundVersion === undefined || !isBlockedOnQuestion(state, answer)) return refuseStale(deps, state, answer);
+  if (boundVersion !== state.ticket.version) return requeueChanged(deps, state, answer);
   return patchThenComment(deps, state, answer, answerWrite(answer, boundVersion));
 }
 
@@ -138,6 +151,7 @@ const RESULT_TEXT: Record<TapResult, string> = {
   cancelled: 'Cancelled.',
   needs_spec: 'Answer recorded; Tess will triage it again.',
   refused: 'Not applied: the ticket changed after Tess asked. It was left as it is.',
+  requeued: 'Not applied: the ticket changed after Tess asked. Tess will triage it again.',
 };
 
 function recordAnswer(deps: TriageTapDeps, ticketId: string, answer: Answer, outcome: TapOutcome): void {
@@ -171,12 +185,21 @@ async function applyToBlockedTicket(deps: TriageTapDeps, answer: Answer): Promis
   return { text: `${state.ticket.id}: ${answer.option}. ${RESULT_TEXT[outcome.result]}${warning}` };
 }
 
+async function applyOrReread(deps: TriageTapDeps, answer: Answer): Promise<TapReply> {
+  try {
+    return await applyToBlockedTicket(deps, answer);
+  } catch (error) {
+    if (!(error instanceof WorkbenchError) || !isVersionConflict(error)) throw error;
+    return applyToBlockedTicket(deps, answer);
+  }
+}
+
 async function answerTap(deps: TriageTapDeps, tap: TriageTap, via: string = VIA_TAP): Promise<TapReply | undefined> {
   if (isWithdrawnButton(deps.db, `triage:${tap.eventId}:${tap.optionIndex}`)) return undefined;
   const answer = answerOf(deps, tap, via);
   if (answer === undefined) return undefined;
   try {
-    return await applyToBlockedTicket(deps, answer);
+    return await applyOrReread(deps, answer);
   } catch (error) {
     if (!(error instanceof WorkbenchError)) throw error;
     return { text: `Could not apply your answer for ${answer.question.ticket} (Workbench ${error.status}). Nothing more was changed.` };

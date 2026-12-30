@@ -3006,12 +3006,17 @@ to Ready, or blocks it with a question for Kevin when that would mean guessing. 
     Leon turn.
     BULLPEN-452: every new outside question recommends `Not now`, and a typed yes never starts against a
     recommendation, so it now starts only a question stored without one; for new ones Kevin taps the button.
-  Every tap path PATCHes only while the ticket is still at the version triage blocked (stored in the
+  Every tap path applies the answer only while the ticket is still at the version triage blocked (stored in the
   `triage` event, the version right after its PATCH), using that version, and while its current blocker
-  is still `cause: user_input` with `reason` equal to the stored question. Otherwise the tap is refused:
-  no PATCH at all (the ticket keeps its status and blocker), only a comment saying so, Kevin is told, and
-  a `triage_answer` event with result `refused` is logged. An applied answer's `triage_answer` event
-  stores the version its PATCH produced and a fingerprint of the ticket's text.
+  is still `cause: user_input` with `reason` equal to the stored question. An applied answer's `triage_answer` event
+  stores the version its PATCH produced and a fingerprint of the ticket's text. Otherwise (BULLPEN-742):
+  - still blocked on that question, but at a newer version (an edit or a claim raises it; a comment does not): the
+    answer is not applied. The ticket goes back to `needs_spec` with no blocker, so the next triage run looks at it
+    again and can ask a fresh question; a comment and the reply to Kevin say so, and the `triage_answer` result is
+    `requeued`. An edit that lands while the answer is being written is read again once and handled the same way;
+  - blocked on something else, or a question stored without a version: no PATCH at all (the ticket keeps its status
+    and blocker), only a comment saying so, Kevin is told, and the result is `refused`. A refused tap does not count
+    as an answer, so the question stays open.
   A tap on an unknown, already answered or superseded question is ignored (an `error` event,
   `stage: triage_tap`); a ticket no longer blocked is left alone. Each applied answer logs a
   `triage_answer` event (actor `kevin`).
