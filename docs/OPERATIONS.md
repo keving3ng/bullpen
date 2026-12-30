@@ -15,6 +15,7 @@
 | `BULLPEN_GIT_EMAIL` | yes | Email coordinator commits are authored and committed under |
 | `BULLPEN_DATA_DIR` | no | Data directory, default `/data` |
 | `BULLPEN_COORD_UID` / `BULLPEN_COORD_GID` | no (image sets both to `1001`) | Unprivileged uid/gid coordinators and supervisor git run as. Both or neither; integers > 0. Unset = no isolation (local dev): warned on stderr and logged once as `isolation_disabled` |
+| `BULLPEN_COORD_SLOT_UID_BASE` | no (image sets `1101`) | BULLPEN-717: first of 16 uids, one per ordinary run (see "One user per run"). Needs `BULLPEN_COORD_UID/GID`; the range may cover no other configured uid. Unset or empty = every ordinary run is the coord user, as before |
 | `BULLPEN_GUARDED_COORD_UID` / `BULLPEN_GUARDED_COORD_GID` | no (image sets both to `1002`, user `coordg`) | BULLPEN-62: the dedicated uid/gid `denied_paths` coordinators run as. Both or neither; integers > 0; needs `BULLPEN_COORD_UID/GID` and must share neither its uid nor its gid (startup config error otherwise). Unset: every `denied_paths` dispatch is refused (`guarded_user_missing`, fail closed) |
 | `BULLPEN_ALLOW_UNISOLATED` | no | `1` lets Bullpen start as root without a coord user. Without it, root + no `BULLPEN_COORD_UID/GID` refuses to start (exit 1). Never set in production |
 | `BULLPEN_TZ` | no | IANA time zone for schedules and pacer bands (never the container TZ), default `America/Toronto`; invalid zone refuses to start |
@@ -1391,12 +1392,12 @@ It prints no secret, and every line must say `denied`:
 
 ```bash
 docker exec -u 0 bullpen sh -c 'test -s "$BAO_SECRET_ID_FILE"' || echo "no login file: the check below proves nothing"
-for uid in 1001 1002 1003 1004 1005 1006 1007 1008 1009; do
-  docker exec -u "$uid:$uid" bullpen sh -c 'if head -c 1 "$BAO_SECRET_ID_FILE" >/dev/null 2>&1; then echo "$(id -u) CAN READ IT"; else echo "$(id -u) denied"; fi'
+for uid in 1001 1002 1003 1004 1005 1006 1007 1008 1009 $(seq 1101 1116); do
+  gid=$uid; [ "$uid" -ge 1101 ] && gid=1001; docker exec -u "$uid:$gid" bullpen sh -c 'if head -c 1 "$BAO_SECRET_ID_FILE" >/dev/null 2>&1; then echo "$(id -u) CAN READ IT"; else echo "$(id -u) denied"; fi'
 done
 ```
 
-Lifetime: nothing a coordinator starts outlives its run. Bullpen SIGKILLs every uid-1001 process
+Lifetime: nothing a coordinator starts outlives its run (slot users: see below). Bullpen SIGKILLs every uid-1001 process
 (a shell `kill -KILL -1` run as coord). It does this at boot, both before and after the
 interrupted runs are reconciled, and at each run end when no other run is active, both before
 the run's files are removed and again after its worktree is removed. A kill-all that cannot run,
@@ -1406,6 +1407,33 @@ with a plain unlink, and worktrees and run dirs are removed by `rm -rf` run as c
 no global/system git config. Bullpen itself runs with umask 077 and refuses to start as root
 without a coord user (see `BULLPEN_ALLOW_UNISOLATED`); Leon's TMPDIR is `claude-leon/tmp` (0700).
 
+
+### One user per run (BULLPEN-717)
+
+With `BULLPEN_COORD_SLOT_UID_BASE` set (the image sets 1101), each ordinary (not `denied_paths`, not prototype) run
+started on this machine gets one of 16 users, uids base to base+15, all in the coordinator group (gid 1001). A run takes
+the lowest one that no unfinished run holds (running, resuming, waiting on a container or awaiting a self-deploy); it is
+kept on the run's row (`runs.slot_uid`). When all 16 are held, dispatch is refused as `repo_busy`. A variable whose range
+covers another configured uid stops startup.
+
+A slot run has no persistent clone. It works in `/data/work/<project>--<ticket>/`, which only its user can open, holding
+its own clones (`.clones/<project>`, `.clones/jonas-config`) seeded from the same bundles, and the worktrees. Its
+`TMPDIR` is `run/<run-id>/tmp`. `/data/repos/<project>` is still refreshed at each run, as coord, and is only read
+(triage docs, reports, the assumption check). Bullpen kills every process of the run's user when the run ends, and of all
+slot users at boot.
+
+Memory areas are shared between the users: the areas are `coord` 2770, and at each run end Bullpen makes that run's own
+notes group readable and writable (and at boot, the ones coord owns). Until then another run, and Leon, cannot read a
+note a running run has just written.
+
+**Saved work.** Commits a slot run did not push (and its uncommitted files, within the usual limits) are bundled into
+`/data/saved-work/<ticket>-<run-id>.bundle` (root only); the `unpushed_saved` event names the file. To recover, as root:
+`git -C <a clone of the project> fetch /data/saved-work/<file>.bundle 'refs/heads/*:refs/remotes/saved/*'`. When the work
+cannot be bundled, or the work folder cannot be removed, it is moved to
+`/data/work/<project>--<ticket>.kept-<run-id>`, owned by root (`work_dir_set_aside` event). Nothing deletes either.
+
+**To switch off** (the quick way back): set `BULLPEN_COORD_SLOT_UID_BASE` to empty and restart. New runs are uid 1001
+in `/data/repos` as before; runs already started keep their user until they finish.
 
 ## Agent containers (BULLPEN-527, off by default)
 
@@ -1523,19 +1551,21 @@ recorded lost, which frees its ticket with no operator step. Jonas runs are unch
 | `/data` | root 0711 | traversable by coord, not listable |
 | `bullpen.db` (+ `-wal`, `-shm`) | root 0600 | SQLite database (events, runs, directives, conversations) |
 | `claude-leon/` | root 0700 | Leon's `CLAUDE_CONFIG_DIR` (resumable sessions) |
-| `repos/` | coord 0700 | one clone per project plus run work dirs `repos/<project>--<ticket-id>/<project>` |
+| `repos/` | coord 0700 | one clone per project plus run work dirs `repos/<project>--<ticket-id>/<project>` (with slot users, only the read copy; run work dirs are in `work/`) |
+| `work/` | root 0711 | BULLPEN-717: traversable, not listable; `work/<project>--<ticket-id>/` is the slot user's, 0700, removed at run end; `*.kept-<run-id>` are root's |
+| `saved-work/` | root 0700 | BULLPEN-717: `<ticket>-<run-id>.bundle`, a slot run's unpushed work |
 | `repos/jonas-config` | coord | maintained automatically by Bullpen (tool-only, never edited): shared fetch cache only, never reset; runs use their own per-run worktrees of it (below) |
 | `repos/<project>--<ticket-id>/` | coord | the run's work dir, removed at run end and by startup orphan cleanup: `<project>/` is the coordinator's cwd and `jonas-config/` is its own detached worktree of `origin/main`, so `../jonas-config/scripts/keg` resolves to a copy no other run can rewrite |
 | `guarded-repos/` | coordg 0700 | BULLPEN-62: clones and run work dirs of `denied_paths` projects (`guarded-repos/<project>--<ticket-id>/<project>`), held branches `bullpen-held/<ticket id>`; only with `BULLPEN_GUARDED_COORD_UID/GID` |
 | `guarded-push/` | root 0700 | fresh bare repositories of Bullpen's main fetches (seed bundles) and denied-paths checks, removed after each; `held-<ticket>-<run-id>.bundle` keeps each refused or unpushed denied_paths commit where no coordinator can touch it |
 | `claude-leon/tmp/` | root 0700 | Leon's TMPDIR |
 | `run/` | root 0711 | traversable, not listable |
-| `run/<run-id>/` | coord 0700; coordg 0700 for a `denied_paths` run (its `keg-token` and `home/` are coordg's too) | result file, `keg-token` (0600), `home/` (0700, the coordinator's HOME), all owned by the run's user, plus the seed bundles (`main.bundle`, `jonas-config-main.bundle`); the whole dir is removed at run end |
+| `run/<run-id>/` | coord 0700, or the run's slot user; coordg 0700 for a `denied_paths` run (its `keg-token` and `home/` are coordg's too) | result file, `keg-token` (0600), `home/` (0700, the coordinator's HOME), all owned by the run's user, plus the seed bundles (`main.bundle`, `jonas-config-main.bundle`); the whole dir is removed at run end |
 | `memory/` | root 0711 | memory areas (see Memory areas); traversable by coord, not listable |
 | `memory/leon/` | root 0700 | Leon's own notes (`memory_write`) |
 | `memory/projects/` | root 0711 | traversable by coord, not listable |
-| `memory/projects/<project>/` | coord 0700 | one per configured project: that project's coordinator notes (`$BULLPEN_MEMORY_PROJECT`) |
-| `memory/shared/` | coord 0700 | notes shared by all coordinators (`$BULLPEN_MEMORY_SHARED`) |
+| `memory/projects/<project>/` | coord 0700 (2770 with slot users) | one per configured project: that project's coordinator notes (`$BULLPEN_MEMORY_PROJECT`) |
+| `memory/shared/` | coord 0700 (2770 with slot users) | notes shared by all coordinators (`$BULLPEN_MEMORY_SHARED`) |
 | `memory/guarded-projects/` | root 0711 | BULLPEN-62: traversable, not listable |
 | `memory/guarded-projects/<project>/` | coordg 0700 | a `denied_paths` project's coordinator notes (never `memory/projects/<project>`); Leon reads it as coordg |
 | `memory/guarded-shared/` | coordg 0700 | notes shared by guarded coordinators only |
@@ -3749,6 +3779,7 @@ hard limits (2 h per run, BULLPEN-70's 45 min per command and memory cap, startu
   Ready"), so no new run reuses it or resets its branch. With healing on, the leftovers check also alerts Kevin. While the self-check is removing a
   leftover work dir, a dispatch of its ticket is refused (`repo_busy`). The save's git runs as the coordinator (or guarded) user,
   never as root. A restart keeps the worktree as it is.
+  A run with its own user (BULLPEN-717) saves a bundle instead: see "One user per run" under "Coordinator isolation".
   To recover saved work: `git -C /data/repos/<project> log bullpen-saved/<ticket>-<run>` (`/data/guarded-repos/<project>`
   for a `denied_paths` project), then push or cherry-pick it. Saved branches are not pruned automatically: delete one
   with `git branch -D` once it is recovered.
@@ -3798,7 +3829,7 @@ via Keg's exec/log tooling or the runbook route). Each of these must **fail** as
 
 And these must **work** during a real run:
 
-- `ps -o uid,gid,cmd -e` shows `claude` (and its git/npm children) under uid 1001, node under 0
+- `ps -o uid,gid,cmd -e` shows `claude` (and its git/npm children) under a slot uid (1101-1116) with gid 1001, node under 0
 - `id` from the coordinator shows uid/gid 1001 with no root supplementary groups
 - the coordinator commits and pushes to `main`, runs the test command, deploys through Keg, and writes its result file
 - `ls -l /data/run/<run-id>/` shows `keg-token` owned 1001 mode 0600 during the run, gone afterwards
