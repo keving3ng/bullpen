@@ -738,7 +738,7 @@ export class Supervisor {
     try {
       const ticket = await this.deps.workbench(coordinatorAgent(input.project, input.ticket)).getTicket(input.ticket);
       if (this.deployIntent(input, ticket)?.granted === true) return undefined;
-      if ((await this.pacerRefusal(input, { skipConcurrency: true })) !== undefined) return undefined;
+      if ((await this.pacerRefusal(input, { skipConcurrency: true, activeRuns: this.activeRuns().length })) !== undefined) return undefined;
       return await this.beckwith.place(project, ticket.workType, warn);
     } catch (error) {
       warn(`could not decide whether beckwith may take the run: ${errorMessage(error)}`);
@@ -940,7 +940,7 @@ export class Supervisor {
     }
   }
 
-  private async pacerRefusal(input: DispatchRequest, options: { skipConcurrency?: true } = {}): Promise<PacerRefusal | undefined> {
+  private async pacerRefusal(input: DispatchRequest, options: { skipConcurrency?: true; activeRuns?: number } = {}): Promise<PacerRefusal | undefined> {
     if (this.deps.pacer === undefined) return undefined;
     const priority = this.pacedPriority(input);
     const override = input.usageOverride === true && !input.autonomous ? { override: true } : {};

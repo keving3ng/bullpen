@@ -23,6 +23,7 @@ const BULLPEN_GUARD_PATHS: readonly string[] = [
   'src/coordinator/reporter/**', 'src/store/redact.ts', 'src/dispatch-authority.ts', 'src/selfdeploy/**', 'src/release/**',
   'src/app.ts', 'src/config.ts', 'src/models.ts', 'src/model-roles.ts', 'src/untrusted.ts', 'src/coordinator/supervisor.ts', 'scripts/**',
   'src/main.ts', 'src/isolation.ts', 'src/coordinator/git.ts', 'src/coordinator/env.ts', 'src/coordinator/dispatch-eligibility.ts',
+  'src/usage/live-limits.ts', 'src/live-override-command.ts', 'src/store/live-overrides.ts', 'src/owner-router.ts', 'src/telegram.ts',
 ];
 
 export function beckwithProjectOf(project: ProjectConfig): ProjectConfig {

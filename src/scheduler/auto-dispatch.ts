@@ -230,7 +230,7 @@ async function candidateFor(
   const trusted = (deps.trustedStarts === true || project.workbenchProject === 'bench') && isTrustedCreatorStart(ticket);
   const realStatus = needsStartApproval(project, ticket) ? await deps.ticketStarts.status(ticket) : undefined;
   const beckwithAdmits = async (): Promise<boolean> => deps.supervisor.beckwithTargetFor?.(project, ticket.workType) !== undefined
-    && (await deps.pacer.admit({ priority: ticket.priority, activeRuns: localRuns(deps.supervisor.activeRuns()).length, staleSlack: true, skipConcurrency: true })).allow;
+    && (await deps.pacer.admit({ priority: ticket.priority, activeRuns: deps.supervisor.activeRuns().length, staleSlack: true, skipConcurrency: true })).allow;
   const ruled = selfStartProjectOf(ticket) !== undefined && (realStatus === 'unasked' || realStatus === 'auto_approved')
     ? await answerOfRule(deps, ticket, round, async () => (await beckwithAdmits()) || (await admitOnce(ticket.priority)).allow) : 'ask';
   if (ruled === 'later') return refused(base, directive.directiveId, START_UNCHECKED_REASON);

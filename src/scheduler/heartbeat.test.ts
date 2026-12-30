@@ -1257,6 +1257,23 @@ test('BULLPEN-657: with the local run limit reached, the queue still starts a ti
   assert.deepEqual(spy.calls.map((call) => call.ticket), ['P-2']);
 });
 
+test('BULLPEN-832: with usage unknown, a run on beckwith counts when the queue asks whether beckwith may take another', async () => {
+  const cases: Array<[RunSummary[], string[]]> = [
+    [[], ['P-2']],
+    [[{ ...activeRun('run-b', 'vivisualizer', 'V-1', OVERNIGHT_NOW), server: 'beckwith' }], []],
+  ];
+  for (const [onBeckwith, started] of cases) {
+    const h = harness({ world: emptyWorld(OVERNIGHT_NOW) });
+    const spy = withDispatcher(h);
+    h.world.active.push(activeRun('run-0', 'vivisualizer', 'V-0', OVERNIGHT_NOW), ...onBeckwith);
+    h.deps.pacer = new Pacer({ db: h.db, redactor: h.redactor, tz: TZ, now: h.deps.now, probe: undefined });
+    h.deps.supervisor = { ...h.deps.supervisor, beckwithTargetFor: () => ({ bullpenPushes: false }) };
+    h.world.ready = { pour: [{ ...ticket('P-2', 'pour', 2), workType: 'research' }] };
+    await runHeartbeat(h.deps);
+    assert.deepEqual(spy.calls.map((call) => call.ticket), started, `${onBeckwith.length} on beckwith`);
+  }
+});
+
 test('BULLPEN-343: a heartbeat wake lists an unconfirmed claim, and a failed claim read does not stop the wake', async () => {
   const h = harness();
   h.world.ready = { pour: [ticket('P-1', 'pour')] };

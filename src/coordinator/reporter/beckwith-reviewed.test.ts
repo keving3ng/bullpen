@@ -16,7 +16,8 @@ test('BULLPEN-688: bullpen and workbench join beckwith only once beckwith has a 
 test('BULLPEN-688: a beckwith run on bullpen may not edit what guards beckwith', () => {
   const guarded = ['src/coordinator/guarded-push.ts', 'src/coordinator/returned-review.ts', 'src/selfdeploy/reviewer.ts', 'src/release/job.ts',
     'src/app.ts', 'src/config.ts', 'src/models.ts', 'src/model-roles.ts', 'src/untrusted.ts', 'src/coordinator/supervisor.ts', 'scripts/run-tests.mjs',
-    'src/main.ts', 'src/isolation.ts', 'src/coordinator/git.ts', 'src/coordinator/env.ts', 'src/coordinator/dispatch-eligibility.ts', 'src/coordinator/reporter/intake.ts', 'src/coordinator/reporter/intake-listener.ts', 'src/coordinator/reporter/files.ts', 'src/store/redact.ts'];
+    'src/main.ts', 'src/isolation.ts', 'src/coordinator/git.ts', 'src/coordinator/env.ts', 'src/coordinator/dispatch-eligibility.ts', 'src/coordinator/reporter/intake.ts', 'src/coordinator/reporter/intake-listener.ts', 'src/coordinator/reporter/files.ts', 'src/store/redact.ts',
+    'src/usage/live-limits.ts', 'src/live-override-command.ts', 'src/store/live-overrides.ts', 'src/owner-router.ts', 'src/telegram.ts'];
   const deniedFor = (name: string): string[] => deniedMatches(guarded, beckwithProjectOf({ name } as ProjectConfig).deniedPaths ?? []);
   assert.deepEqual(deniedFor('bullpen'), guarded);
   assert.deepEqual(deniedFor('workbench'), []);

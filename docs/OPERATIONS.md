@@ -1514,7 +1514,8 @@ the last minute, fewer runs are active there than its run limit (4, or `/runlimi
 allows a run and both beckwith secrets are saved and differ from the project's own. It is decided once, at dispatch, and
 kept on the run row. Otherwise the run is dispatched as before. Its job carries those two secrets and no `KEG_` variable
 (BULLPEN-657). A beckwith run counts against neither the local run limit nor the directive run ceiling, and a full Jonas
-does not stop its dispatch; the usage limits still apply. It never uses API credit.
+does not stop its dispatch; the usage limits still apply. It never uses API credit. While usage is unknown (see "Stale
+usage"), the check for whether beckwith may take a run counts the runs on both machines (BULLPEN-832).
 
 Research and proposal tickets may go for any listed project; beckwith's commits are dropped. Planned and experimental
 (coding) tickets go only for `bullpen`, `workbench`, or a `code` project whose deploy is `none` or whose `delivery_mode`

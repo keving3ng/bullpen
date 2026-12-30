@@ -5,6 +5,7 @@ import type { TestContext } from 'node:test';
 import { DEFAULT_LIVE_OVERRIDE_DEPS, handleLiveOverrideCommand } from '../../live-override-command.js';
 import { Redactor } from '../../store/redact.js';
 import { writeLiveOverride } from '../../store/live-overrides.js';
+import { Pacer } from '../../usage/pacer.js';
 import { insertAgentRun, recordAgentRunLost, saveAgentRunTarget } from '../../store/agent-runs.js';
 import { BECKWITH_SECRETS, DONE_RESULT, makeHarness, QUEUE_DISPATCH, SECRETS, TICKET_ID } from '../supervisor-harness.test.js';
 import type { FakeOptions, Harness } from '../supervisor-harness.test.js';
@@ -44,13 +45,14 @@ interface Scenario {
   prepare?: (h: Harness) => void;
 }
 
+function gitResult(args: string[]): { code: number; stdout: string } | undefined {
+  if (args.includes('merge-base')) return { code: 0, stdout: WORK_BASE };
+  return args.includes('rev-list') ? { code: 0, stdout: '0' } : undefined;
+}
+
 async function dispatchResearch(t: TestContext, scenario: Scenario = {}): Promise<{ queued: Queued[]; local: number; h: Harness; runId: string }> {
   const queued: Queued[] = [];
   const polledAgoMs = 'polledAgoMs' in scenario ? scenario.polledAgoMs : 1_000;
-  const gitResult = (args: string[]): { code: number; stdout: string } | undefined => {
-    if (args.includes('merge-base')) return { code: 0, stdout: WORK_BASE };
-    return args.includes('rev-list') ? { code: 0, stdout: '0' } : undefined;
-  };
   const h = makeHarness({
     fixture: 'stream-ok.jsonl', result: DONE_RESULT, overpourDeploy: { kind: 'none' }, liveCoordExec: true, gitResult, now: NOW,
     beckwithProjects: ['overpour'], containerRuns: () => fakeRuntime(queued, polledAgoMs), ticketFields: { workType: scenario.workType ?? 'research' },
@@ -120,6 +122,32 @@ test('BULLPEN-657: a run that does not qualify for beckwith runs where it runs t
     const { queued, local } = await dispatchResearch(t, scenario);
     assert.deepEqual([queued.length, local], [0, 1], name);
   }
+});
+
+test('BULLPEN-832: with usage unknown, a run already on beckwith keeps the next one off it', async (t) => {
+  const queued: Queued[] = [];
+  let finished = false;
+  const base = fakeRuntime(queued, 1_000);
+  const runtime: RemoteRuntime = { ...base, intake: { ...base.intake, readRun: (runId, afterSeq) => {
+    const run = base.intake.readRun(runId, afterSeq);
+    return finished || run === undefined ? run : { ...run, records: [] };
+  } } };
+  const h = makeHarness({
+    fixture: 'stream-ok.jsonl', result: DONE_RESULT, overpourDeploy: { kind: 'none' }, liveCoordExec: true, gitResult, now: NOW,
+    beckwithProjects: ['overpour'], containerRuns: () => runtime, ticketFields: { workType: 'research' },
+    pacer: (db) => new Pacer({ db, redactor: new Redactor(), tz: 'America/Toronto', now: () => NOW, probe: undefined }),
+  });
+  t.after(() => h.sup.stopBackgroundChecks());
+  writeLiveOverride(h.db, 'sprint', { value: 1, setBy: 'test', setAt: NOW });
+  const runIds: string[] = [];
+  for (const ticket of [TICKET_ID, 'POUR-8']) {
+    const guard = await h.sup.dispatch({ project: 'overpour', ticket, directiveId: 0, ...QUEUE_DISPATCH });
+    assert.equal(guard.ok, true, ticket);
+    runIds.push(guard.runId ?? '');
+  }
+  finished = true;
+  for (const runId of runIds) await h.sup.whenIdle(runId);
+  assert.deepEqual([queued.length, h.spawns.length], [1, 1]);
 });
 
 test('BULLPEN-656: a ticket with an unconfirmed container is refused for beckwith too', async (t) => {
