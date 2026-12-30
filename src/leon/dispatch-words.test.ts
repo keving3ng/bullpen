@@ -42,12 +42,20 @@ async function cappedDispatch(origin: TurnOrigin): Promise<number> {
   return dispatched.filter((input) => input.autonomous === false).length;
 }
 
-test("BULLPEN-798: a typed message is Kevin's own start only when it names the ticket or asks for a start", async () => {
-  const cases: Array<[string, number]> = [
-    ["how's it going?", 0], ['how is it going', 0], ['the last run failed', 0], ['start POUR-2', 0], ["don't start POUR-1", 0], ['start the next one later', 0],
-    ['start POUR-1', 1], ['POUR-1 next please: start it now', 0], ['ok, start POUR-1', 1], ['please start the next one', 1], ['kick it off', 1], ['get POUR-1 going', 1],
+test("BULLPEN-798: a typed message is Kevin's own start only when it orders one, of that ticket when it names tickets", async () => {
+  const started = [
+    'start POUR-1', 'ok, start POUR-1', 'please start POUR-1 now', 'go ahead and start POUR-1', 'POUR-1: start', 'POUR-1 go', 'POUR-1, start it',
+    'run POUR-1 again', 'do POUR-1', 'start work on POUR-1', 'can you please start on POUR-1. thanks', 'start POUR-2 and POUR-1', 'get POUR-1 going',
+    'kick POUR-1 off', 'start pour 1', 'please start the next one', 'kick it off',
   ];
-  for (const [text, started] of cases) assert.equal(await cappedDispatch({ kind: 'kevin_telegram', messageId: 1, text }), started, text);
+  const refused = [
+    "how's it going?", "how's POUR-1 going", 'how is it going', 'the last run failed', 'run failed on POUR-1', 'POUR-1 run failed', 'POUR-1 failed to start',
+    "don't start POUR-1", 'do not start POUR-1', 'POUR-1: never start it', 'start POUR-2', 'start POUR-2 and close POUR-1', 'POUR-1 is broken, start the next one',
+    'how did the start of POUR-1 go', 'start POUR-1?', '"start POUR-1"', 'start POUR-1 tomorrow', 'start the next one later', 'POUR-1',
+  ];
+  for (const [texts, expected] of [[started, 1], [refused, 0]] as const) {
+    for (const text of texts) assert.equal(await cappedDispatch({ kind: 'kevin_telegram', messageId: 1, text }), expected, text);
+  }
 });
 
 test('BULLPEN-798: his fresh Start tap is still his own start', async () => {

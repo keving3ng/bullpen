@@ -73,8 +73,21 @@ export function isStartInstruction(said: string, ticket: string, prefixes: reado
 
 const NEXT_ITEM = /\bnext\s+(?:one|ticket|job|few)\b/gi;
 const ORDER_LEAD = String.raw`(?:(?:yes|yep|yeah|ok|okay|sure|please|pls|now|just|also|then|and|go ahead and|let['’]?s|can you|could you)\b[\s,]*)*`;
-const ORDER_VERB = String.raw`(?:start|run|re-?run|dispatch|begin|retry|resume|launch|kick(?:\s+(?:it|that|this|them))?\s+off|pick(?:\s+(?:it|that|this|them))?\s+up|work\s+on|go\s+ahead|go\s+for\s+it|do\s+it|override)\b`;
+const ORDER_VERB = String.raw`(?:start|run|re-?run|dispatch|begin|retry|resume|launch|kick(?:\s+(?:it|that|this|them))?\s+off|pick(?:\s+(?:it|that|this|them))?\s+up|work\s+on|go\s+ahead|go\s+for\s+it|do\s+it|override)\b(?!\s+(?:failed|is|was|has|had|did|died|crashed|broke)\b)`;
 const ORDERS_A_START = new RegExp(String.raw`(?:^|[.!;:\n]|\b(?:and|then)\b)[\s,]*${ORDER_LEAD}${ORDER_VERB}`, 'i');
+
+const ORDER_ANCHOR = String.raw`(?:^|[.!;:\n]|\b(?:and|then)\b)[\s,]*`;
+const AIMED_AT_TICKET = String.raw`(?:(?:\s+(?:work(?:ing)?\s+)?(?:on|with))?(?:\s+(?:the\s+)?ticket)?(?:\s*(?:,|and|&)?\s*#other)*\s*(?:,|and|&)?\s*#this(?![\w-]))`;
+const AIMED_AT_PRONOUN = String.raw`(?:(?:\s+(?:on\s+)?(?:it|that|this))?(?=\s*(?:$|[.!,;:]|(?:now|right\s+now|please|again|anyway|regardless|today|immediately|despite)\b)))`;
+const GETS_TICKET_GOING = String.raw`(?:get|kick|pick)\s+#this\s+(?:going|started|off|up)\b`;
+
+function ordersTicketStart(text: string, ticket: string): boolean {
+  const named = ticketIds(text);
+  const marked = text.replace(TICKET_ID, (id) => (id.toUpperCase() === ticket ? '#this' : '#other'));
+  const aimed = named.size === 1 ? `(?:${AIMED_AT_TICKET}|${AIMED_AT_PRONOUN})` : AIMED_AT_TICKET;
+  const order = String.raw`(?:${ORDER_VERB}${aimed}|do${AIMED_AT_TICKET}|${GETS_TICKET_GOING})`;
+  return new RegExp(String.raw`${ORDER_ANCHOR}(?:#this[\s,:]*)?${ORDER_LEAD}${order}`, 'i').test(marked);
+}
 
 function holdsBackAStart(text: string): boolean {
   return asksOrQuotes(text) || negatesOrDefers(text.replace(NEXT_ITEM, ' '));
@@ -90,7 +103,8 @@ function typedMeansStart(origin: TurnOrigin, ticket: string): boolean {
   const text = withHyphens(origin.text, [id.replace(/-\d+$/, '')]);
   if (holdsBackAStart(text)) return false;
   const named = ticketIds(text);
-  return named.size > 0 ? named.has(id) : asksForStart(text);
+  if (named.size === 0) return asksForStart(text);
+  return named.has(id) && (isStartInstruction(text, id) || ordersTicketStart(text, id));
 }
 
 export function explicitOrder(said: string, ticket: string): OrderedAction | undefined {
