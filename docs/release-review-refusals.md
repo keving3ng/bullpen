@@ -1,7 +1,7 @@
 # Release review refusals: what is needless, and what to do (BULLPEN-431)
 
-Measured on 28 December 2026 at main `a8ddc1a5c`. No runtime code changed, and nothing about what blocks a release
-changed.
+Measured on 28 December 2026 at main `a8ddc1a5c`, and checked again on 30 December against the releases since (see
+"What happened next"). No runtime code changed, and nothing about what blocks a release changed.
 
 ## Recommendation
 
@@ -10,13 +10,46 @@ chat. Leave the release gate as it is.**
 
 Since BULLPEN-652 the reviewer accepts one thing as Kevin's approval: a decision Workbench recorded. Bullpen records one
 when Kevin answers a ticket question in Telegram. A yes given to an agent in a laptop chat is not recorded, so the
-reviewer still refuses the change. None of the 608 Bullpen tickets read for this report has a recorded decision, and no
-answer had come in since the recorder went live on 28 December, so the recorder itself is not yet proven live.
+reviewer can still refuse the change.
 
-This is an instruction for the agents that ask, mostly the laptop ones. It lets nothing new through: without the
-recorded approval, the change is still refused.
+The rule to add to the shared agent instructions, word for word:
 
-Do not let agents record an approval on Kevin's behalf: an agent could then approve its own change.
+> Before merging a Bullpen change that loosens an approval, login, access or secret rule, ask Kevin for the yes as a
+> question on its ticket, so his Telegram answer is recorded there. A yes in a chat does not count for the release
+> review. Never record an approval on his behalf.
+
+- **If Kevin says yes:** that text is added. He gets one extra tap for each such change, and the release review can see
+  it.
+- **If Kevin says no:** nothing changes. Changes he approved in a chat can still be refused at release.
+- **Either way:** the release gate stays as it is. The rule lets nothing new through.
+
+This follows the earlier recommendation on the ticket, to show the reviewer only the decisions Workbench recorded.
+BULLPEN-652 built that. What is missing is the recorded decision itself.
+
+**Check first that recording works.** No decision has been recorded yet, so the recorder is not proven live. Kevin's
+answer to this ticket's own question is the test: it should appear in the `decisions` of BULLPEN-431. If it does not,
+fix the recorder before adding the rule.
+
+## What happened next (28 to 30 December)
+
+The recorder and the reviewer's rule went live together at `2a8c1f8634` on 28 December, 18:56 UTC. From then until
+30 December, 11:00 UTC, going by the notes on the tickets:
+
+| What | Count |
+| --- | --- |
+| Releases that went live | 9 |
+| Releases the reviewer refused | 1 (BULLPEN-715) |
+| Releases refused because tests failed | 2 |
+| Tickets with a recorded decision | 0 of 814 Bullpen tickets, 0 of 396 recently changed tickets in other projects |
+| Notes of a Telegram answer to a Bullpen ticket question | 0 (47 before) |
+
+The one refusal is the case this report describes. The ticket says Kevin typed his approval and another agent relayed
+it. The reviewer refused the change because "no decision of his is recorded, only the ticket's account of a relayed
+message".
+
+The change then went live about two hours later, at `10d961664c`. The file the reviewer objected to had not changed, and
+no decision had been recorded. So a refusal of this kind is also not a dependable stop: another review of the same code
+can pass it. The tickets do not show whether Kevin tapped to approve that release.
 
 ## What today's reviewer does with past refusals
 
@@ -70,6 +103,7 @@ commits that introduced 8 findings then labelled real, and it caught 2. I did no
 
 ## Limits
 
+- The counts for 28 to 30 December come from ticket notes, so a release that left no note is missing.
 - The set is small, and two runs show that answers vary without measuring how often.
 - Ticket text is today's, not what it was on the day. Only the part of each release that held the finding was replayed,
   so other parts could have blocked too.
