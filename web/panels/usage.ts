@@ -51,7 +51,7 @@ function apiCreditLines(data: JsonRecord): HTMLElement[] {
 function liveSettingsLines(data: JsonRecord): HTMLElement[] {
   const settings = stringField(data, 'liveSettings');
   if (settings === '') return [];
-  return [el('p', { className: 'live-settings', text: settings }), el('p', { className: 'muted', text: 'Change these from Telegram with /sprint, /runlimit, /pause or /resume.' })];
+  return [el('p', { className: 'live-settings', text: settings }), el('p', { className: 'muted', text: 'Change these from Telegram with /sprint, /runlimit, /beckwith, /pause or /resume.' })];
 }
 
 function wholePercent(value: number | undefined): string {

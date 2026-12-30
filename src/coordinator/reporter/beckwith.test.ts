@@ -74,7 +74,7 @@ function busy(count: number): (h: Harness) => void {
   };
 }
 
-function runLimit(h: Harness, command: string): void {
+function typed(h: Harness, command: string): void {
   handleLiveOverrideCommand(h.db, new Redactor(), command, DEFAULT_LIVE_OVERRIDE_DEPS);
 }
 
@@ -91,6 +91,17 @@ test('BULLPEN-657: a research or proposal ticket in sprint goes to beckwith with
   }
 });
 
+test('BULLPEN-832: /beckwith always lets beckwith take a run with sprint mode off, and /beckwith sprint ends that', async (t) => {
+  const cases: Array<[string[], number[]]> = [
+    [['/beckwith always'], [1, 0]],
+    [['/beckwith always', '/beckwith sprint'], [0, 1]],
+  ];
+  for (const [commands, placed] of cases) {
+    const { queued, local } = await dispatchResearch(t, { sprint: false, prepare: (h) => { for (const command of commands) typed(h, command); } });
+    assert.deepEqual([queued.length, local], placed, commands.join(', '));
+  }
+});
+
 test('BULLPEN-657: a run that does not qualify for beckwith runs where it runs today', async (t) => {
   const cases: Array<[string, Scenario]> = [
     ['sprint off', { sprint: false }],
@@ -100,7 +111,7 @@ test('BULLPEN-657: a run that does not qualify for beckwith runs where it runs t
     ['unlisted project', { options: { beckwithProjects: ['other'] } }],
     ['nothing listed', { options: { beckwithProjects: undefined } }],
     ['four already there', { prepare: busy(4) }],
-    ['BULLPEN-828: at the limit /runlimit beckwith set', { prepare: (h) => { busy(2)(h); runLimit(h, '/runlimit beckwith 2'); } }],
+    ['BULLPEN-828: at the limit /runlimit beckwith set', { prepare: (h) => { busy(2)(h); typed(h, '/runlimit beckwith 2'); } }],
     ['no beckwith claude secret', { options: { missingSecrets: ['claude-oauth-token-beckwith'] } }],
     ['no beckwith github secret', { options: { missingSecrets: ['github-token-beckwith'] } }],
     ['beckwith cannot start containers', { prepare: (h) => { busy(1)(h); recordAgentRunLost(h.db, 'busy-0', 'no container started'); } }],

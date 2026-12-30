@@ -3,7 +3,7 @@ import { deliveryModeOf, githubTokenSecretOf } from '../../config.js';
 import type { GithubTokenSecretName, ProjectConfig } from '../../config.js';
 import { errorMessage } from '../../errors.js';
 import { countActiveAgentRunsOfTarget, countRunningRunsOfTarget } from '../../store/agent-runs.js';
-import { isSprintNow, liveBeckwithRunLimit } from '../../usage/live-limits.js';
+import { doesBeckwithTakeRuns, liveBeckwithRunLimit } from '../../usage/live-limits.js';
 import { BECKWITH_REVIEWED_PROJECT_NAMES } from './beckwith-projects.js';
 import { isBackingOff } from './container-hold.js';
 import type { Job } from './contract.js';
@@ -82,7 +82,7 @@ export class BeckwithPlacement {
   private hasRoom(): boolean {
     const { db, runtime } = this.deps;
     const now = this.deps.now();
-    if (!isSprintNow(db, now) || isBackingOff(db, now, BECKWITH)) return false;
+    if (!doesBeckwithTakeRuns(db, now) || isBackingOff(db, now, BECKWITH)) return false;
     const polledAtMs = runtime?.intake.readyPollAt?.(BECKWITH);
     if (polledAtMs === undefined || now.getTime() - polledAtMs > POLL_FRESH_MS) return false;
     return Math.max(countRunningRunsOfTarget(db, BECKWITH), countActiveAgentRunsOfTarget(db, BECKWITH)) < liveBeckwithRunLimit(db);

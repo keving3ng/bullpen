@@ -19,6 +19,14 @@ export function liveBeckwithRunLimit(db: DatabaseSync): number {
   return readLiveOverride(db, 'beckwith_run_limit')?.value ?? BECKWITH_MAX_RUNS;
 }
 
+export function isBeckwithAlways(db: DatabaseSync): boolean {
+  return readLiveOverride(db, 'beckwith_always') !== undefined;
+}
+
+export function doesBeckwithTakeRuns(db: DatabaseSync, now: Date): boolean {
+  return isBeckwithAlways(db) || isSprintNow(db, now);
+}
+
 export function areStartsPaused(db: DatabaseSync): boolean {
   return readLiveOverride(db, 'starts_paused') !== undefined;
 }

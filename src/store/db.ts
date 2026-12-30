@@ -8,7 +8,7 @@ const LOCK_WAIT_MS = 5000;
 const DB_SIDE_FILE_SUFFIXES = ['', '-wal', '-shm'];
 
 const LIVE_OVERRIDES_TABLE = `CREATE TABLE IF NOT EXISTS live_overrides (
-  name TEXT PRIMARY KEY CHECK(name IN ('sprint', 'run_limit', 'beckwith_run_limit', 'starts_paused')),
+  name TEXT PRIMARY KEY CHECK(name IN ('sprint', 'run_limit', 'beckwith_run_limit', 'beckwith_always', 'starts_paused')),
   value INTEGER NOT NULL,
   set_by TEXT NOT NULL,
   set_at TEXT NOT NULL
@@ -794,7 +794,7 @@ function rollbackAndRethrow(db: DatabaseSync, cause: unknown): never {
 
 function widenLiveOverrideNames(db: DatabaseSync): void {
   const table = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'live_overrides'").get();
-  if (table === undefined || String(table['sql']).includes("'beckwith_run_limit'")) return;
+  if (table === undefined || String(table['sql']).includes("'beckwith_always'")) return;
   db.exec('BEGIN IMMEDIATE');
   try {
     db.exec(`ALTER TABLE live_overrides RENAME TO live_overrides_narrow;

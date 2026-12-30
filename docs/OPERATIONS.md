@@ -1509,7 +1509,7 @@ Where the container's address changes on each deploy (several Docker networks), 
 | `claude-oauth-token-beckwith` | The only Claude credential a beckwith run gets |
 | `github-token-beckwith` | The only GitHub credential a beckwith run gets. Make it read-only |
 
-A run goes to beckwith only when sprint mode is on, the project is listed, beckwith asked for work with a built image in
+A run goes to beckwith only when sprint mode is on (or Kevin typed `/beckwith always`), the project is listed, beckwith asked for work with a built image in
 the last minute, fewer runs are active there than its run limit (4, or `/runlimit beckwith <N>`), it is not backing off after runs that never started, usage pacing
 allows a run and both beckwith secrets are saved and differ from the project's own. It is decided once, at dispatch, and
 kept on the run row. Otherwise the run is dispatched as before. Its job carries those two secrets and no `KEG_` variable
@@ -1642,7 +1642,7 @@ Durable authority comes only from Kevin, and code enforces it (Ruling R17):
     with the exact syntax, and Leon never sees it.
   - `/urgent <id>` and `/urgent <id> off` are handled the same way (see "Usage failover chain").
   - `/apicredit on|off` and `/openrouter on|off|on <N>h` are handled the same way (see "Usage failover chain").
-  - `/sprint on|off|auto`, `/runlimit <N>|auto`, `/runlimit beckwith <N>|auto` and the status forms `/sprint` and `/runlimit` count only as Kevin's own typed
+  - `/sprint on|off|auto`, `/runlimit <N>|auto`, `/runlimit beckwith <N>|auto`, `/beckwith always|sprint` and the status forms `/beckwith`, `/sprint` and `/runlimit` count only as Kevin's own typed
     message, like `/ship`: voice, forwards and button taps change nothing (see "Live overrides").
   - `/pause` and `/resume` pause and resume automatic starts, under the same rule (see "Live overrides").
   - `/publish <id>` is handled the same way (see "Leon's blog"): it approves blog draft #id and,
@@ -1797,8 +1797,14 @@ otherwise the reason is `daytime_reserve`.
   different: it is the five-hour usage target.
   `/runlimit <N>` is Jonas only. `/runlimit beckwith <N>` (N from 1 to 4, the launcher's own maximum) and
   `/runlimit beckwith auto` (back to 4) set how many runs may be active on beckwith (BULLPEN-828); runs already there
-  go on, and work over the limit is dispatched as if beckwith were full. Beckwith takes runs only in sprint mode. When
-  `BULLPEN_BECKWITH_PROJECTS` names a project, the status shows both machines' limits.
+  go on, and work over the limit is dispatched as if beckwith were full. When `BULLPEN_BECKWITH_PROJECTS` names a
+  project, the status shows both machines' limits and when beckwith takes runs.
+  Beckwith takes runs only in sprint mode by default. `/beckwith always` lets it take them every day and
+  `/beckwith sprint` goes back (BULLPEN-832); `/beckwith` alone shows the status. It is stored and logged like the other
+  live overrides, and runs already on beckwith go on after a change. Every other condition in "The second launcher,
+  beckwith" still applies. Outside a sprint usage pacing is the everyday one: the daily cap and reserve line, the
+  five-hour ceiling for the time of day and Claude's usage warning can each hold a run back, which a sprint lifts.
+  Releases are not batched as they are in a sprint.
   With the daily cap (BULLPEN-432, see "Weekly pace"): sprint mode on lifts the cap and the reserve line, up to 0.98, and
   `/sprint off` brings both back at once, also on a coded sprint day. `/runlimit` and `/resume` never pass them. The
   reply says when the cap is lifted, and when the weekly pace holds back P2 and P3 starts.

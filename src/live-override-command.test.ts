@@ -11,7 +11,7 @@ import { listEvents } from './store/events.js';
 import { Redactor } from './store/redact.js';
 import { createTelegram } from './telegram.js';
 import type { OwnerMessage } from './telegram.js';
-import { areStartsPaused, liveBeckwithRunLimit } from './usage/live-limits.js';
+import { areStartsPaused, isBeckwithAlways, liveBeckwithRunLimit } from './usage/live-limits.js';
 import { currentRunCeiling, Pacer } from './usage/pacer.js';
 import { dailyCap } from './usage/weekly-pace.js';
 
@@ -94,10 +94,12 @@ test('BULLPEN-428: only a message Kevin typed counts: voice, forwards and button
     await bot.type('/pause', extra);
     await bot.type('/runlimit beckwith 2', extra);
     assert.equal(liveBeckwithRunLimit(bot.db), accepted ? 2 : 4, name);
+    await bot.type('/beckwith always', extra);
+    assert.equal(isBeckwithAlways(bot.db), accepted, `BULLPEN-832: ${name}`);
     assert.equal(areStartsPaused(bot.db), accepted, name);
     assert.equal(currentRunCeiling(bot.db, DAYTIME, LIMITS), accepted ? 7 : LIMITS.daytime, name);
     assert.equal(await verdict(bot, 0), accepted ? 'allowed' : 'daytime_reserve', name);
-    assert.equal(answers(bot.db).length, accepted ? 4 : 0, name);
+    assert.equal(answers(bot.db).length, accepted ? 5 : 0, name);
     await bot.type('/pause');
     await bot.type('/resume', extra);
     assert.equal(areStartsPaused(bot.db), !accepted, `${name}: resume`);
@@ -313,6 +315,23 @@ test('BULLPEN-828: a beckwith limit that is not a whole number from 1 to 4 is re
   assert.equal(answers(bot.db).length, 1);
 });
 
+test('BULLPEN-832: /beckwith switches between sprint only and every day, logs it, and the status says which', async () => {
+  const bot = startBot(DAYTIME, openDatabase(':memory:'), true);
+  const state = 'Sprint mode is off (auto). Run limit on Jonas is 3 (auto). Run limit on beckwith is 4 (auto).';
+  const sprintOnly = `${state} Beckwith takes runs only while sprint mode is on. Automatic starts are running.`;
+  const everyDay = `${state} Beckwith takes runs every day, with sprint mode on or off (set by kevin 2026-12-15 12:00). Automatic starts are running.`;
+  assert.equal(await bot.type('/beckwith'), sprintOnly);
+  assert.equal(await bot.type('/beckwith always'), everyDay);
+  assert.equal(await bot.type('/runlimit'), everyDay);
+  assert.equal(await bot.type('/beckwith'), everyDay);
+  assert.equal(await bot.type('/beckwith sprint'), sprintOnly);
+  assert.deepEqual(answers(bot.db), [
+    ['kevin', { command: 'beckwith_always', old: 'sprint', new: 'always' }],
+    ['kevin', { command: 'beckwith_always', old: 'always', new: 'sprint' }],
+  ]);
+  assert.deepEqual(bot.leonTexts, []);
+});
+
 test('BULLPEN-428: /sprint and /runlimit show the current state and when it was set', async () => {
   const bot = startBot();
   const defaults = 'Sprint mode is off (auto). Run limit is 3 (auto). Automatic starts are running.';
@@ -335,6 +354,9 @@ test('BULLPEN-428: a near miss gets the syntax, and "/sprint until 17:00" (BULLP
   }
   assert.equal(await bot.type('/RunLimit 5'), 'Type exactly /runlimit <N> (N from 1 to 16), /runlimit auto or /runlimit, for example /runlimit 5.');
   assert.equal(await bot.type('/RunLimit beckwith 2'), 'Type exactly /runlimit beckwith <N> (N from 1 to 4), /runlimit beckwith auto or /runlimit.', 'BULLPEN-828');
+  for (const text of ['/Beckwith always', '/beckwith on', '/beckwith always now']) {
+    assert.equal(await bot.type(text), 'Type exactly /beckwith always, /beckwith sprint or /beckwith.', `BULLPEN-832: ${text}`);
+  }
   assert.deepEqual(bot.leonTexts, []);
   await bot.type('/sprint until 17:00');
   assert.deepEqual(bot.leonTexts, ['/sprint until 17:00']);
@@ -404,6 +426,18 @@ test('BULLPEN-828: on a database made before /runlimit beckwith existed, the upg
       reopened.db.close();
     }, names);
   }
+});
+
+test('BULLPEN-832: on a database made before /beckwith existed, the upgrade keeps every setting and the switch survives a restart', async () => {
+  await withOldOverridesTable('TEXT NOT NULL', 'kevin', async (path) => {
+    const bot = startBot(DAYTIME, openDatabase(path), true);
+    await bot.type('/beckwith always');
+    bot.db.close();
+    const reopened = startBot(DAYTIME, openDatabase(path), true);
+    const reply = await reopened.type('/sprint');
+    assert.match(reply, /^Sprint mode is on \(set by kevin 2026-12-15 12:00\)\. Run limit on Jonas is 5 \(set by kevin 2026-12-15 12:00\)\. .*Beckwith takes runs every day/);
+    reopened.db.close();
+  }, "'sprint', 'run_limit', 'beckwith_run_limit', 'starts_paused'");
 });
 
 test('BULLPEN-429: a failed upgrade of the live overrides table stops the start and leaves the old table as it was', async () => {
