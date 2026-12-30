@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { chmodSync, chownSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -13,7 +13,8 @@ import { createCoordExec } from './coord-exec.js';
 import { createGitRunner } from './git.js';
 import type { SeedBundle, SeedInput } from './guarded-push.js';
 import { buildWorkspace } from './reporter/container-files.js';
-import { DONE_RESULT, QUEUE_DISPATCH, TICKET_ID, makeHarness, waitFor } from './supervisor-harness.test.js';
+import { BLOCKED_RESULT, DONE_RESULT, QUEUE_DISPATCH, TICKET_ID, dispatchAndWait, makeHarness, waitFor } from './supervisor-harness.test.js';
+import type { Harness } from './supervisor-harness.test.js';
 
 const COORD: CoordUser = { uid: 61_001, gid: 61_001 };
 const SLOT_BASE = 61_101;
@@ -39,16 +40,81 @@ function succeeds(user: CoordUser, script: string): boolean {
   return spawnSync('sh', ['-c', script], { uid: user.uid, gid: user.gid, cwd: '/' }).status === 0;
 }
 
+function rootHarness(options: Partial<Parameters<typeof makeHarness>[0]> = {}): Harness {
+  const outsideSharedTemp = mkdtempSync('/srv/bullpen-slots-');
+  chmodSync(outsideSharedTemp, 0o755);
+  const earlierTmpdir = process.env['TMPDIR'];
+  process.env['TMPDIR'] = outsideSharedTemp;
+  const h = makeHarness({
+    fixture: 'stream-ok.jsonl', result: DONE_RESULT, overpourDeploy: { kind: 'push' }, runLimits: { daytime: 3, sprint: 3 },
+    coordUser: COORD, coordSlotUidBase: SLOT_BASE, realUsers: true, seed: seedSource(), git: createGitRunner({ user: COORD }), ...options,
+  });
+  if (earlierTmpdir === undefined) delete process.env['TMPDIR'];
+  else process.env['TMPDIR'] = earlierTmpdir;
+  assert.deepEqual(prepareDataDirs(h.dataDir, COORD, realFsOps, ['overpour', 'second'], undefined, undefined, true), []);
+  return h;
+}
+
+function isRunning(pid: number): boolean {
+  const stat = `/proc/${pid}/stat`;
+  return existsSync(stat) && !/\) [ZX] /.test(readFileSync(stat, 'utf8'));
+}
+
+test('BULLPEN-717: what a slot user left running or in shared temp folders is gone before its next run, and again when that run ends', linuxOnly('needs real users and /proc'), async (t) => {
+  if (process.getuid?.() !== 0) {
+    t.diagnostic('needs root to switch users: the Docker test stage runs it, a release test run as the coordinator cannot');
+    return;
+  }
+  const h = rootHarness({ delayMs: RUN_MS });
+  const slot = { uid: SLOT_BASE, gid: COORD.gid };
+  const left = spawn('sleep', ['60'], { uid: slot.uid, gid: slot.gid, cwd: '/', detached: true, stdio: 'ignore' });
+  const kept = join(h.dataDir, 'kept-note');
+  writeFileSync(kept, 'kept\n');
+  chownSync(kept, slot.uid, slot.gid);
+  const planted = ['/tmp', '/var/tmp', '/dev/shm'].map((root) => join(root, `bullpen-left-${process.pid}`));
+  for (const path of planted) assert.equal(succeeds(slot, `mkdir -p '${path}/sub' && echo x > '${path}/sub/file' && ln -s '${kept}' '${path}/link' && chmod 000 '${path}/sub'`), true, path);
+
+  const run = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH });
+  await waitFor(() => h.spawns.length === 1);
+  assert.equal(h.spawns[0]?.user?.uid, slot.uid);
+  assert.equal(isRunning(left.pid ?? 0), false);
+  for (const path of planted) assert.equal(existsSync(path), false, path);
+  const during = `/tmp/bullpen-during-${process.pid}`;
+  assert.equal(succeeds(slot, `echo x > '${during}'`), true);
+
+  await h.sup.whenIdle(run.runId ?? '');
+  assert.equal(existsSync(during), false);
+  assert.equal(lstatSync(kept).isFile(), true);
+});
+
+test('BULLPEN-717: a work folder kept at run end, or found before a run, ends up root-owned and closed', linuxOnly('needs real users'), async (t) => {
+  if (process.getuid?.() !== 0) {
+    t.diagnostic('needs root to switch users: the Docker test stage runs it, a release test run as the coordinator cannot');
+    return;
+  }
+  const cases: [string, Partial<Parameters<typeof makeHarness>[0]>, boolean][] = [
+    ['kept because its unsaved files could not be bundled', { result: BLOCKED_RESULT, worktreeFiles: { 'credentials.json': Buffer.from('{}\n') } }, false],
+    ['found before the run', {}, true],
+  ];
+  for (const [name, options, isPlanted] of cases) {
+    const h = rootHarness(options);
+    const workDir = join(h.dataDir, 'work', `overpour--${TICKET_ID}`);
+    if (isPlanted) {
+      mkdirSync(workDir, { mode: 0o750 });
+      chownSync(workDir, SLOT_BASE, COORD.gid);
+    }
+    const runId = await dispatchAndWait(h);
+    const keptAt = statSync(`${workDir}.kept-${runId}`);
+    assert.deepEqual([keptAt.uid, keptAt.mode & 0o777], [0, 0o700], name);
+  }
+});
+
 test('BULLPEN-717: one slot run cannot reach another’s files or environment, and both can read and edit shared memory once it ends', linuxOnly('needs real users and /proc'), async (t) => {
   if (process.getuid?.() !== 0) {
     t.diagnostic('needs root to switch users: the Docker test stage runs it, a release test run as the coordinator cannot');
     return;
   }
-  const h = makeHarness({
-    fixture: 'stream-ok.jsonl', result: DONE_RESULT, overpourDeploy: { kind: 'push' }, runLimits: { daytime: 3, sprint: 3 }, delayMs: RUN_MS,
-    coordUser: COORD, coordSlotUidBase: SLOT_BASE, realUsers: true, seed: seedSource(), git: createGitRunner({ user: COORD }),
-  });
-  assert.deepEqual(prepareDataDirs(h.dataDir, COORD, realFsOps, ['overpour', 'second'], undefined, undefined, true), []);
+  const h = rootHarness({ delayMs: RUN_MS });
   const first = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH });
   await waitFor(() => h.spawns.length === 1);
   const second = await h.sup.dispatch({ project: 'second', ticket: 'POUR-8', directiveId: 0, ...QUEUE_DISPATCH });

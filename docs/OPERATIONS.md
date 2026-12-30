@@ -1420,9 +1420,11 @@ A slot run has no persistent clone. It works in `/data/work/<project>--<ticket>/
 its own clones (`.clones/<project>`, `.clones/jonas-config`) seeded from the same bundles, and the worktrees. Its
 `TMPDIR` is `run/<run-id>/tmp`. `/data/repos/<project>` is still refreshed at each run, as coord, and is only read
 (triage docs, reports, the assumption check). Bullpen kills every process of the run's user when the run ends, and of all
-slot users at boot.
+slot users at boot. After each of those kills at a run's start and end it also deletes what that user owns in `/tmp`,
+`/var/tmp` and `/dev/shm`; if either step fails before a run, the run is refused.
 
-Memory areas are shared between the users: the areas are `coord` 2770, and at each run end Bullpen makes that run's own
+Memory areas are shared between the users: the areas are `coord` 0770 (Bullpen asks for 2770, but production has no
+`FSETID`, so setgid is dropped; harmless, as every slot user's group is already 1001), and at each run end Bullpen makes that run's own
 notes group readable and writable (and at boot, the ones coord owns). Until then another run, and Leon, cannot read a
 note a running run has just written.
 
@@ -1564,8 +1566,8 @@ recorded lost, which frees its ticket with no operator step. Jonas runs are unch
 | `memory/` | root 0711 | memory areas (see Memory areas); traversable by coord, not listable |
 | `memory/leon/` | root 0700 | Leon's own notes (`memory_write`) |
 | `memory/projects/` | root 0711 | traversable by coord, not listable |
-| `memory/projects/<project>/` | coord 0700 (2770 with slot users) | one per configured project: that project's coordinator notes (`$BULLPEN_MEMORY_PROJECT`) |
-| `memory/shared/` | coord 0700 (2770 with slot users) | notes shared by all coordinators (`$BULLPEN_MEMORY_SHARED`) |
+| `memory/projects/<project>/` | coord 0700 (0770 with slot users) | one per configured project: that project's coordinator notes (`$BULLPEN_MEMORY_PROJECT`) |
+| `memory/shared/` | coord 0700 (0770 with slot users) | notes shared by all coordinators (`$BULLPEN_MEMORY_SHARED`) |
 | `memory/guarded-projects/` | root 0711 | BULLPEN-62: traversable, not listable |
 | `memory/guarded-projects/<project>/` | coordg 0700 | a `denied_paths` project's coordinator notes (never `memory/projects/<project>`); Leon reads it as coordg |
 | `memory/guarded-shared/` | coordg 0700 | notes shared by guarded coordinators only |

@@ -32,7 +32,7 @@ import type { ClaudeRunner } from '../selfdeploy/reviewer.js';
 import { lastSidePush } from './side-branch.js';
 import type { GuardedDeliveryHost, GuardedRun } from './guarded-delivery.js';
 import { createGitRunner } from './git.js';
-import { heldSlotUids, lowestFreeSlotUid, shareOwnFilesCommand, slotUidOfRun } from './slots.js';
+import { clearOwnTempCommand, heldSlotUids, lowestFreeSlotUid, shareOwnFilesCommand, slotUidOfRun } from './slots.js';
 import { PR_REVIEW_OUTCOME, PR_REVIEW_STATUS, PrWatches } from './pr-watch.js';
 import { PrDelivery } from './pr-delivery.js';
 import { gauntletFixNote } from './gauntlet.js';
@@ -2666,8 +2666,17 @@ export class Supervisor {
 
   private async clearSlotOrThrow(slotUid: number | undefined): Promise<void> {
     if (slotUid === undefined) return;
-    const failure = killFailure(await this.runnersFor('coord', slotUid).exec([...KILL_ALL_COORD_PROCESSES], ROOT_DIR));
-    if (failure !== undefined) throw new Error(`could not stop every process of the slot user ${slotUid} before the run: ${failure}`);
+    const failures = await this.resetSlot(slotUid);
+    if (failures.length > 0) throw new Error(`could not clear the slot user ${slotUid} before the run: ${failures.join('; ')}`);
+  }
+
+  private async resetSlot(slotUid: number): Promise<string[]> {
+    const { exec } = this.runnersFor('coord', slotUid);
+    const killed = killFailure(await exec([...KILL_ALL_COORD_PROCESSES], ROOT_DIR));
+    const cleared = await exec(clearOwnTempCommand(slotUid), ROOT_DIR);
+    const failures = killed === undefined ? [] : [`kill-all failed: ${killed}`];
+    if (cleared.code !== 0) failures.push(`clearing its temporary files failed: ${cleared.stderr.trim() || `exit ${cleared.code}`}`);
+    return failures;
   }
 
   private async prepareGuardedRun(run: ActiveRun): Promise<Record<string, string>> {
@@ -3283,8 +3292,7 @@ export class Supervisor {
 
   private async killSlot(project: string, slotUid: number | undefined): Promise<void> {
     if (slotUid === undefined) return;
-    const failure = killFailure(await this.runnersFor('coord', slotUid).exec([...KILL_ALL_COORD_PROCESSES], ROOT_DIR));
-    if (failure !== undefined) this.event('error', { project, payload: { message: `slot ${slotUid} kill-all failed: ${failure}` } });
+    for (const failure of await this.resetSlot(slotUid)) this.event('error', { project, payload: { message: `slot ${slotUid} ${failure}` } });
   }
 
   private async shareSlotMemory(slotUid: number | undefined): Promise<void> {

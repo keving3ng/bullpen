@@ -28,6 +28,7 @@ import type { PacerDecision } from '../usage/pacer.js';
 import type { WindowReading } from '../usage/readings.js';
 import type { KegMintRequest } from '../clients/keg.js';
 import type { KegSelfDeployRow } from '../clients/keg-self-deploys.js';
+import { clearOwnTempCommand } from './slots.js';
 import { Supervisor } from './supervisor.js';
 import { findAgentRun, insertAgentRun, listStoredAgentRecords, saveAgentRecords } from '../store/agent-runs.js';
 import type { RemoteRuntime } from './reporter/remote-attempt.js';
@@ -503,11 +504,14 @@ export const KILL_COMMAND = KILL_ALL_COORD_PROCESSES.join(' ');
 
 export const asCommand = (args: string[]): string => args.join(' ');
 
+export const isTempClear = (args: string[]): boolean => args[2] === clearOwnTempCommand(0)[2];
+
 function recordingCoordExec(calls: string[][], killResult?: Awaited<ReturnType<CoordExec>>): CoordExec {
   const real = createCoordExec(undefined);
   return async (args, cwd, stdin) => {
     calls.push(args);
     if (asCommand(args) === KILL_COMMAND) return killResult ?? { code: 0, stdout: '', stderr: '' };
+    if (isTempClear(args)) return { code: 0, stdout: '', stderr: '' };
     return real(args, cwd, stdin);
   };
 }

@@ -9,7 +9,7 @@ import { createGitRunner } from './git.js';
 import type { SeedBundle, SeedInput } from './guarded-push.js';
 import { containerJob } from './reporter/remote-attempt.js';
 import {
-  BLOCKED_RESULT, COORD_USER, DONE_RESULT, KILL_COMMAND, TICKET_ID, QUEUE_DISPATCH, asCommand, dispatchAndWait, makeHarness,
+  BLOCKED_RESULT, COORD_USER, DONE_RESULT, KILL_COMMAND, TICKET_ID, QUEUE_DISPATCH, asCommand, dispatchAndWait, isTempClear, makeHarness,
 } from './supervisor-harness.test.js';
 import type { Harness } from './supervisor-harness.test.js';
 
@@ -88,6 +88,24 @@ test('BULLPEN-717: dispatch is refused as repo_busy when every slot is held', as
   assert.equal(h.spawns.length, 0);
 });
 
+test('BULLPEN-717: a run is refused when its slot user cannot be killed or cleared first', async () => {
+  const cases: [string, (args: string[]) => boolean, RegExp][] = [
+    ['kill', (args) => asCommand(args) === KILL_COMMAND, /could not clear the slot user 1101 before the run: kill-all failed/],
+    ['clear', isTempClear, /could not clear the slot user 1101 before the run: clearing its temporary files failed: \/tmp\/left: EACCES/],
+  ];
+  for (const [name, isFailing, message] of cases) {
+    const h = slotHarness({
+      slotRunners: () => ({
+        git: createGitRunner(),
+        exec: async (args) => (isFailing(args) ? { code: 1, stdout: '', stderr: '/tmp/left: EACCES' } : { code: 0, stdout: '', stderr: '' }),
+      }),
+    });
+    await dispatchAndWait(h);
+    assert.equal(h.spawns.length, 0, name);
+    assert.match(JSON.stringify(h.events()), message, name);
+  }
+});
+
 test('BULLPEN-717: three runs at once are three different users', async () => {
   const h = slotHarness({ delayMs: 500 });
   const targets = [['overpour', TICKET_ID], ['second', 'POUR-8'], ['overpour', 'POUR-9']] as const;
@@ -150,7 +168,7 @@ test('BULLPEN-717: a slot run’s unpushed work is saved as a bundle in the root
     result: BLOCKED_RESULT,
     seed: seedFrom(origin.bundle),
     git: createGitRunner(),
-    slotRunners: () => ({ git: createGitRunner(), exec: async (args, cwd) => (asCommand(args) === KILL_COMMAND ? { code: 0, stdout: '', stderr: '' } : createCoordExec(undefined)(args, cwd)) }),
+    slotRunners: () => ({ git: createGitRunner(), exec: async (args, cwd) => (asCommand(args) === KILL_COMMAND || isTempClear(args) ? { code: 0, stdout: '', stderr: '' } : createCoordExec(undefined)(args, cwd)) }),
     worktreeFiles: { 'draft.txt': Buffer.from('unpushed draft\n') },
   });
   const runId = await dispatchAndWait(h);
