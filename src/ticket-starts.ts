@@ -12,7 +12,7 @@ import type { Redactor } from './store/redact.js';
 import { closeTicketStart, findOpenTicketStart, isTicketStartRecorded, listUnansweredTicketStarts, markTicketStartApproved, recordTicketStart } from './store/ticket-starts.js';
 import type { TicketStartRow } from './store/ticket-starts.js';
 import { selfStartProjectOf } from './scheduler/self-start-rule.js';
-import { hasTrustedCreator } from './trusted-start.js';
+import { hasKegRuleCreator, hasTrustedCreator, hasTrustedText } from './trusted-start.js';
 import { ticketFingerprint } from './triage/approval.js';
 
 export type StartStatus = 'approved' | 'auto_approved' | 'unasked' | 'waiting' | 'unavailable';
@@ -25,8 +25,9 @@ const KEG_RULE_DECIDER = 'auto';
 const TOLD_KEVIN_STATE = 'listed_for_kevin';
 
 function mayBeKegsOwnRule(ticket: WorkbenchTicket, start: TicketStart): boolean {
-  if (selfStartProjectOf(ticket) === undefined) return false;
-  return start.decidedBy === undefined ? hasTrustedCreator(ticket) : start.decidedBy === KEG_RULE_DECIDER;
+  if (start.decidedBy === undefined ? !hasKegRuleCreator(ticket) : start.decidedBy !== KEG_RULE_DECIDER) return false;
+  if (!hasTrustedText(ticket)) return true;
+  return selfStartProjectOf(ticket) !== undefined && (start.decidedBy !== undefined || hasTrustedCreator(ticket));
 }
 
 export async function reofferStart(deps: { db: DatabaseSync; redactor: Redactor; notify: (notice: Notice) => Promise<unknown> }, project: string, ticket: WorkbenchTicket, option: string = START_NOW_OPTION): Promise<void> {
