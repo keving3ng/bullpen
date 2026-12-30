@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { hasWorkbenchHoldLabel } from '../ask-first-labels.js';
 import type { TicketState, WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
+import { isReviewedRelease } from '../config.js';
 import type { ProjectConfig } from '../config.js';
 import { reportSafely, sleepUnlessAborted } from '../async.js';
 import { errorMessage } from '../errors.js';
@@ -49,7 +50,7 @@ export function deployPendingOf(failure: DeployFailure | undefined): DeployPendi
 export type RedeployBar = (project: ProjectConfig, ticket: WorkbenchTicket) => boolean;
 
 export function mayRedeploy(project: ProjectConfig, ticket: WorkbenchTicket, isBarred: RedeployBar): boolean {
-  if (project.deploy.kind !== 'keg' || project.deploy.kegService === SELF_DEPLOY_SERVICE || project.prototype !== undefined) return false;
+  if (project.deploy.kind !== 'keg' || project.deploy.kegService === SELF_DEPLOY_SERVICE || project.prototype !== undefined || isReviewedRelease(project)) return false;
   return !hasHumanHold(ticket) && !isBarred(project, ticket);
 }
 

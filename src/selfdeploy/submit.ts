@@ -123,7 +123,11 @@ export async function liveReleaseCommit(connection: KegConnection, fetchFn: type
 }
 
 export async function recordedLiveCommit(connection: KegConnection, fetchFn: typeof fetch): Promise<string | null | undefined> {
-  const [newest, ...older] = await readList(connection, RELEASES_PATH, fetchFn);
+  return recordedCommitOf(await readList(connection, RELEASES_PATH, fetchFn));
+}
+
+export function recordedCommitOf(releases: readonly unknown[]): string | null | undefined {
+  const [newest, ...older] = releases;
   if (newest === undefined) return undefined;
   const image = isRecord(newest) ? newest['image'] : undefined;
   const sameImage = typeof image === 'string' && image !== '' ? older.filter((release) => isRecord(release) && release['image'] === image) : [];

@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { deliveryModeOf, hasGuardedPush, prBranchFor, sandboxOf } from '../config.js';
+import { deliveryModeOf, hasGuardedPush, prBranchFor, sandboxOf, isReviewedRelease } from '../config.js';
 import type { AppConfig, ProjectConfig } from '../config.js';
 import { parsePullUrl, pullUrlOf } from '../clients/github-pulls.js';
 import { WorkbenchError } from '../clients/workbench.js';
@@ -134,6 +134,7 @@ async function deliveredDecision(host: ResumeDeliveryHost, run: ResumedRun, begu
   const saved = readRunFact(host.db, run.runId, 'deliveredDecision');
   if (saved.known) return saved.value as Decision;
   if (host.isSelfDeployProject(run.project.name)) return unfinished();
+  if (isReviewedRelease(run.project) && deliveryModeOf(run.project) !== 'pr') return unfinished();
   if (begun.kind !== 'done' || !hasGuardedPush(run.project)) return begun;
   if ((await workbenchOf(host, run).getTicket(run.ticketId)).status !== HELD_STATUS) return unfinished();
   return pushOrFinishPush(host, run, begun);
