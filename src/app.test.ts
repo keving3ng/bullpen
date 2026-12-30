@@ -143,10 +143,10 @@ test('BULLPEN-428: in the built app, Kevin\'s typed /runlimit sets the override 
     await replyTo(tapStartNow('LIB-1', db), /^LIB-1 was not started now: human_only\./);
     updateId += 1;
     outside.deliver({ update_id: updateId, ...type(STRANGER, '/runlimit 16') });
-    await replyTo(type(OWNER, '/runlimit'), /Run limit on Jonas is 2 \(auto\)\. Run limit on beckwith is 4 \(auto\)\. Automatic starts are running\.$/);
+    await replyTo(type(OWNER, '/runlimit'), /Run limit on Jonas is 2 \(auto\)\. Run limit on beckwith is 4 \(auto\)\. Beckwith takes runs only while sprint mode is on\. Automatic starts are running\.$/);
     await replyTo(type(OWNER, '/runlimit 1'), /Run limit on Jonas is 1 \(set by kevin /);
     await replyTo(tapStartNow('LIB-2', db), /^LIB-2 was not started now: repo_busy\./);
-    await replyTo(type(OWNER, '/runlimit auto'), /Run limit on Jonas is 2 \(auto\)\. Run limit on beckwith is 4 \(auto\)\. Automatic starts are running\.$/);
+    await replyTo(type(OWNER, '/runlimit auto'), /Run limit on Jonas is 2 \(auto\)\. Run limit on beckwith is 4 \(auto\)\. Beckwith takes runs only while sprint mode is on\. Automatic starts are running\.$/);
     await replyTo(tapStartNow('LIB-3', db), /^LIB-3 was not started now: human_only\./);
     await replyTo({ callback_query: { id: 'tap', from: { id: OWNER }, data: 'hk:999:yes', message: { message_id: 999, chat: { type: 'private' } } } }, /^That button does not match any housekeeping list\./);
     assert.equal(listJobs(db, false).find((job) => job.name === 'housekeeping-merged-branches')?.schedule, 'days mon 10:00');

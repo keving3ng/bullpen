@@ -290,11 +290,11 @@ test('BULLPEN-428: a run limit that is not a whole number from 1 to 16 is refuse
 test('BULLPEN-828: /runlimit beckwith sets, clears, logs and shows the second machine\'s limit and leaves Jonas alone', async () => {
   const bot = startBot(DAYTIME, openDatabase(':memory:'), true);
   const state = 'Sprint mode is off (auto). Run limit on Jonas is 3 (auto). Run limit on beckwith is';
-  assert.equal(await bot.type('/sprint'), `${state} 4 (auto). Automatic starts are running.`);
-  assert.equal(await bot.type('/runlimit beckwith 2'), `${state} 2 (set by kevin 2026-12-15 12:00). Automatic starts are running.`);
-  assert.equal(await bot.type('/runlimit beckwith'), `${state} 2 (set by kevin 2026-12-15 12:00). Automatic starts are running.`);
+  assert.equal(await bot.type('/sprint'), `${state} 4 (auto). Beckwith takes runs only while sprint mode is on. Automatic starts are running.`);
+  assert.equal(await bot.type('/runlimit beckwith 2'), `${state} 2 (set by kevin 2026-12-15 12:00). Beckwith takes runs only while sprint mode is on. Automatic starts are running.`);
+  assert.equal(await bot.type('/runlimit Beckwith'), `${state} 2 (set by kevin 2026-12-15 12:00). Beckwith takes runs only while sprint mode is on. Automatic starts are running.`);
   assert.equal(currentRunCeiling(bot.db, DAYTIME, LIMITS), LIMITS.daytime);
-  assert.equal(await bot.type('/runlimit beckwith auto'), `${state} 4 (auto). Automatic starts are running.`);
+  assert.equal(await bot.type('/runlimit beckwith auto'), `${state} 4 (auto). Beckwith takes runs only while sprint mode is on. Automatic starts are running.`);
   assert.deepEqual(answers(bot.db), [
     ['kevin', { command: 'beckwith_run_limit', old: 4, new: 2 }],
     ['kevin', { command: 'beckwith_run_limit', old: 2, new: 'auto' }],

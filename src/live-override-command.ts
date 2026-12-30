@@ -18,7 +18,7 @@ import { isWeeklyPaceTight } from './usage/weekly-pace.js';
 const AUTO = 'auto';
 const SPRINT_PATTERN = /^\/sprint(?: (on|off|auto))?$/;
 const RUN_LIMIT_PATTERN = /^\/runlimit(?: (.+))?$/;
-const BECKWITH_RUN_LIMIT_PATTERN = /^\/runlimit beckwith(?: (.+))?$/;
+const BECKWITH_RUN_LIMIT_PATTERN = /^\/runlimit [Bb]eckwith(?: (.+))?$/;
 const STARTS_PATTERN = /^\/(pause|resume)$/;
 const WHOLE_NUMBER_PATTERN = /^[1-9]\d*$/;
 const KEVIN_ACTOR = 'kevin';
@@ -70,7 +70,8 @@ function weeklyPaceStatus(db: DatabaseSync, now: Date, tz: string): string {
 function runLimitStatus(db: DatabaseSync, now: Date, deps: LiveOverrideCommandDeps): string {
   const jonas = `${currentRunCeiling(db, now, deps.limits)} (${origin(readLiveOverride(db, 'run_limit'), deps.tz)})`;
   if (!deps.beckwithConfigured) return `Run limit is ${jonas}.`;
-  return `Run limit on Jonas is ${jonas}. Run limit on beckwith is ${liveBeckwithRunLimit(db)} (${origin(readLiveOverride(db, 'beckwith_run_limit'), deps.tz)}).`;
+  const idle = isSprintNow(db, now) ? '' : ' Beckwith takes runs only while sprint mode is on.';
+  return `Run limit on Jonas is ${jonas}. Run limit on beckwith is ${liveBeckwithRunLimit(db)} (${origin(readLiveOverride(db, 'beckwith_run_limit'), deps.tz)}).${idle}`;
 }
 
 export function liveOverrideStatus(db: DatabaseSync, deps: LiveOverrideCommandDeps): string {
