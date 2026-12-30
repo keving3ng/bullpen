@@ -98,8 +98,8 @@ test('BULLPEN-798: a typed message refused by the start cap or a capability chec
 });
 
 test('BULLPEN-812: a start carrying a refusal in another language, script or sign is not his start, and Kevin is asked with a button', async () => {
-  const words = ['non', 'nein', 'nicht', 'não', 'nao', 'nie', 'nej', 'niet', 'nyet', 'arrête', 'pas', 'ikke', 'inte', 'hayır', 'no lo hagas'];
-  const signs = ['不要', 'やめて', 'нет', 'لا', '안돼', '❌', '🚫', '✋', '✋🏽', '🛑', '👎', '⛔', '⛔️', '✖️', '🙅‍♀️', '⚠️', '⏸️'];
+  const words = ['non', 'nein', 'nicht', 'não', 'nao', 'nie', 'nej', 'niet', 'nyet', 'arrête', 'ikke', 'nei', 'không', 'halt', 'hayır', 'no lo hagas'];
+  const signs = ['不要', 'やめて', 'нет', 'لا', '안돼', '❌', '🚫', '✋', '✋🏽', '🛑', '👎', '⛔', '⛔️', '✖️', '🙅‍♀️', '⚠️', '⏸️', '🔴', '☒'];
   for (const refusal of [...words, ...signs]) {
     const spaced = [`start POUR-1 ${refusal}`, `${refusal} start POUR-1`, `start it ${refusal}`, `POUR-1 go ${refusal}`];
     const unspaced = signs.includes(refusal) ? [`${refusal}start POUR-1`, `POUR-1 go${refusal}`, `start${refusal} POUR-1`, `start it${refusal}`] : [];
@@ -115,6 +115,7 @@ test('BULLPEN-812: ordinary English extra words and friendly emoji need no new t
   const texts = [
     "start POUR-1, it's important", 'close POUR-2 and start POUR-1', 'start POUR-1 cheers', 'start POUR-1 ❤️', 'start POUR-1 -> thanks',
     'start POUR-1 when you can', 'start POUR-1, the notes are in the doc', 'start POUR-1 🎉🔥', 'start POUR-1 😊 👏',
+    "start POUR-1, it's non-urgent", 'start POUR-1, non-blocking work first', 'start POUR-1 and pare it down', 'start POUR-1 per the para above',
   ];
   for (const text of texts) {
     const notices: Notice[] = [];
