@@ -3053,7 +3053,8 @@ go into a protected project. Links are not opened. Pictures (JPEG, PNG, WebP, up
 attached to the ticket. Albums become one capture per picture; files and videos are ignored.
 Tess's read-only triage does read capture tickets; she can only ask that question, never mark one a duplicate. Undo cancels the ticket but keeps its attached
 picture (marked external) in Workbench.
-A ticket Leon files while handling a forwarded message or a voice note follows the same route (BULLPEN-810):
+A ticket Leon files while handling a forwarded message follows the same route (BULLPEN-810; Kevin's own voice notes file
+as typed words do):
 `needs_spec`, `source.external`, the `capture` label, and refused in a protected project. In such a turn Leon cannot
 rewrite the text of a ticket that is not already external, or set P0.
 A picture accepted from Telegram but not finished when Bullpen restarts is not processed again (BULLPEN-628): like a

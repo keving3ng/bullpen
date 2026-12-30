@@ -28,10 +28,10 @@ import { kevinCloses } from './kevin-words.js';
 
 const IDEMPOTENCY_PREFIX = 'leon-';
 const OUTSIDE_IDEMPOTENCY_PREFIX = 'outside-';
-const OUTSIDE_PROTECTED_REFUSAL = 'refused: a ticket from a forwarded message or a voice note cannot be filed in a protected project; ask Kevin to type what he wants filed';
-const OUTSIDE_P0_REFUSAL = "refused: P0 needs Kevin's own typed message, not a forwarded message or a voice note; file it without a priority, or ask him to type it";
-const OUTSIDE_EDIT_REFUSAL = "refused: a forwarded message or a voice note cannot rewrite a ticket's text; ask Kevin to type the change";
-const OUTSIDE_PARKED_NOTE = 'Parked, not Ready: it came from a forwarded message or a voice note, so Bullpen asks Kevin before anything starts it. Tell him so.';
+const OUTSIDE_PROTECTED_REFUSAL = 'refused: a ticket from a forwarded message cannot be filed in a protected project; ask Kevin to type what he wants filed';
+const OUTSIDE_P0_REFUSAL = "refused: P0 needs Kevin's own typed message, not a forwarded message; file it without a priority, or ask him to type it";
+const OUTSIDE_EDIT_REFUSAL = "refused: a forwarded message cannot rewrite a ticket's text; ask Kevin to type the change";
+const OUTSIDE_PARKED_NOTE = 'Parked, not Ready: it came from a forwarded message, so Bullpen asks Kevin before anything starts it. Tell him so.';
 const DEFAULT_NEW_STATUS = 'ready';
 const READY_QUEUE_DIRECTIVE_ID = 0;
 const RESERVED_DIRECTIVE_ERROR = 'directive #0 is reserved for tickets moved to Ready by Kevin or triage';
@@ -104,8 +104,8 @@ function ownerMessageOf(origin: TurnOrigin): OwnerMessageRecord | undefined {
   return { messageId: origin.messageId, sentAt: origin.sentAt, text: origin.text, form: origin.forwarded === true ? 'forwarded' : spoken };
 }
 
-function isOutsideTurn(origin: TurnOrigin): boolean {
-  return origin.kind === 'kevin_telegram' && (origin.voice === true || origin.forwarded === true);
+function isForwardedTurn(origin: TurnOrigin): boolean {
+  return origin.kind === 'kevin_telegram' && origin.forwarded === true;
 }
 
 type CreateTicket = z.output<z.ZodObject<typeof CREATE_TICKET_SHAPE>>;
@@ -122,12 +122,12 @@ function newTicketInput(project: ProjectConfig, input: CreateTicket, origin: Tur
   };
   const labels = [directiveLabel(input.directive_id)];
   const key = ticketIdempotencyKey(input.project, input.title, input.directive_id);
-  if (!isOutsideTurn(origin)) return { ...base, labels, status: input.status, idempotencyKey: key };
+  if (!isForwardedTurn(origin)) return { ...base, labels, status: input.status, idempotencyKey: key };
   return { ...base, labels: [...labels, CAPTURE_LABEL], status: 'needs_spec', source: CAPTURE_SOURCE, idempotencyKey: `${OUTSIDE_IDEMPOTENCY_PREFIX}${key}` };
 }
 
 function outsideFilingRefusal(origin: TurnOrigin, project: ProjectConfig, priority: number | undefined): string | undefined {
-  if (!isOutsideTurn(origin)) return undefined;
+  if (!isForwardedTurn(origin)) return undefined;
   if (isProtectedProject(project)) return OUTSIDE_PROTECTED_REFUSAL;
   return priority === URGENT_PRIORITY ? OUTSIDE_P0_REFUSAL : undefined;
 }
@@ -137,7 +137,7 @@ function rewritesText(input: UpdateTicketInput): boolean {
 }
 
 function outsideEditRefusal(origin: TurnOrigin, ticket: WorkbenchTicket, input: UpdateTicketInput): string | undefined {
-  return isOutsideTurn(origin) && ticket.externalSource !== true && rewritesText(input) ? OUTSIDE_EDIT_REFUSAL : undefined;
+  return isForwardedTurn(origin) && ticket.externalSource !== true && rewritesText(input) ? OUTSIDE_EDIT_REFUSAL : undefined;
 }
 
 function summarize(ticket: WorkbenchTicket): string {
@@ -293,7 +293,7 @@ export function buildTicketTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
       if (priorityDenied !== undefined) return priorityDenied;
       requireActiveDirective(deps, input.directive_id);
       const ticket = await deps.workbench.createTicket(newTicketInput(project, input, origin));
-      const outside = isOutsideTurn(origin);
+      const outside = isForwardedTurn(origin);
       if (outside && !isParkedCapture(ticket, project.workbenchProject)) throw new Error(`Workbench returned ${ticket.id}, which is not a parked capture`);
       linkTicket(deps.db, ticket.id, input.directive_id);
       if (project.prototype !== undefined && origin.kind === 'kevin_telegram') recordPrototypeChange(deps.db, ticket.id, project.prototype, new Date());

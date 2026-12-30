@@ -2684,14 +2684,14 @@ test('BULLPEN-693: casual yes words only ask which choice is meant, and never co
   }
 });
 
-test('BULLPEN-810: a ticket filed while handling a forwarded message or a voice note is parked as outside text, never Ready', async () => {
+test('BULLPEN-810: a ticket filed while handling a forwarded message is parked as outside text; Kevin\'s own typed or voice turn files Ready', async () => {
   const h = harness([...PROJECTS, { ...PROJECTS[0], name: 'bullpen', workbenchProject: 'bullpen' } as ProjectConfig], [], false, true);
   const directive = createDirective(h.db, h.deps.redactor, 'direct', 'Add CSV export to overpour');
   const args = { project: 'overpour', title: 'Made-up outside request', description: 'd', acceptance: 'a', directive_id: directive.id };
   const typed: TurnOrigin = { kind: 'kevin_telegram', messageId: 7, sentAt: '2026-12-30T05:00:00Z', text: 'Made-up words.' };
   for (const [origin, status, source] of [
     [{ ...typed, voice: true, forwarded: true }, 'needs_spec', CAPTURE_SOURCE],
-    [{ ...typed, voice: true }, 'needs_spec', CAPTURE_SOURCE],
+    [{ ...typed, voice: true }, 'ready', undefined],
     [typed, 'ready', undefined],
   ] as const) {
     h.turn.begin(origin);
