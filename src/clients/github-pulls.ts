@@ -298,24 +298,37 @@ async function uiSmokeChecksOf(request: GitHubRequest, slug: RepoSlug, sha: stri
 }
 
 const DEPLOYED_STATES: readonly string[] = ['success', 'inactive'];
+const PRODUCTION_ENVIRONMENT = /^(?:production|github-pages|.+ \(production\))$/i;
+
+interface DeploymentView {
+  id: number;
+  environment: string;
+  production: boolean;
+}
+
+function deploymentOf(raw: unknown, sha: string): DeploymentView {
+  const id = isRecord(raw) ? raw['id'] : undefined;
+  if (!isRecord(raw) || typeof id !== 'number' || !Number.isSafeInteger(id)) throw new Error(`a GitHub deployment of commit ${sha} could not be read`);
+  const environment = stringAt(raw, 'environment') ?? 'unnamed';
+  return { id, environment, production: raw['production_environment'] === true || PRODUCTION_ENVIRONMENT.test(environment) };
+}
 
 export async function githubDeploymentProblem(options: GitHubPullReaderOptions, slug: RepoSlug, sha: string, token: string): Promise<string | undefined> {
   const request = githubRequester(options, token);
-  if (!/^[0-9a-f]{40}$/.test(sha)) return `${sha} is not a full commit`;
+  if (!SHA_PATTERN.test(sha)) return `${sha} is not a full commit`;
   const base = `/repos/${slugText(slug)}/deployments`;
-  let found = false;
-  let latest = 'none';
-  for await (const deployment of pagedItems(request, `${base}?sha=${sha}`)) {
-    found = true;
-    const id = isRecord(deployment) ? deployment['id'] : undefined;
-    if (typeof id !== 'number' || !Number.isSafeInteger(id)) continue;
-    const newest = await firstOf(request, `${base}/${id}/statuses`);
-    const state = isRecord(newest) ? newest['state'] : undefined;
-    if (typeof state === 'string' && DEPLOYED_STATES.includes(state)) return undefined;
-    if (typeof state === 'string') latest = state;
+  const deployments = (await allItems(request, `${base}?sha=${sha}`)).map((raw) => deploymentOf(raw, sha));
+  if (deployments.length === 0) return `GitHub records no deployment of commit ${sha}`;
+  const production = deployments.filter((deployment) => deployment.production);
+  if (production.length === 0) {
+    const others = [...new Set(deployments.map(({ environment }) => environment))].join(', ');
+    return `GitHub records no production deployment of commit ${sha} (only: ${others})`;
   }
-  if (!found) return `GitHub records no deployment of commit ${sha}`;
-  return `GitHub shows no successful deployment of commit ${sha} (latest state: ${latest})`;
+  const newest = Math.max(...production.map(({ id }) => id));
+  const status = await firstOf(request, `${base}/${newest}/statuses`);
+  const state = (isRecord(status) ? stringAt(status, 'state') : undefined) ?? 'none';
+  if (DEPLOYED_STATES.includes(state)) return undefined;
+  return `GitHub shows no successful production deployment of commit ${sha} (latest state: ${state})`;
 }
 
 export const UI_SMOKE_NAME = 'ui-smoke';

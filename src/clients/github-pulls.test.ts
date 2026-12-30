@@ -126,26 +126,47 @@ test('BULLPEN-62 opener: no PR opened and none open rejects; other statuses reje
   assert.throws(() => openedPullNumber({ number: 0 }));
 });
 
-test('BULLPEN-90: a push commit counts as deployed only when one of its GitHub deployments succeeded', async () => {
+test('BULLPEN-90, BULLPEN-745: a push commit counts as deployed only when its newest production deployment succeeded', async () => {
   const sha = 'd'.repeat(40);
   const slug = { owner: 'keving3ng', repo: 'site' };
-  const cases: Array<[unknown[], string | undefined, boolean]> = [
-    [[], undefined, false],
-    [[{ id: 7 }], 'success', true],
-    [[{ id: 7 }], 'inactive', true],
-    [[{ id: 7 }], 'failure', false],
-    [[{ id: 7 }], 'in_progress', false],
+  const at = (id: number, environment: string, extra: object = {}): unknown => ({ id, environment, production_environment: false, ...extra });
+  const cases: Array<[string, unknown[], Record<number, string>, RegExp | undefined]> = [
+    ['none recorded', [], {}, /records no deployment of commit/],
+    ['success', [at(7, 'production')], { 7: 'success' }, undefined],
+    ['deployed, then replaced', [at(7, 'production')], { 7: 'inactive' }, undefined],
+    ['failure', [at(7, 'production')], { 7: 'failure' }, /latest state: failure/],
+    ['still running', [at(7, 'production')], { 7: 'in_progress' }, /latest state: in_progress/],
+    ['no status yet', [at(7, 'production')], {}, /latest state: none/],
+    ['newest failed, older succeeded', [at(8, 'production'), at(7, 'production')], { 7: 'success', 8: 'failure' }, /latest state: failure/],
+    ['newest failed, listed last', [at(7, 'production'), at(8, 'production')], { 7: 'success', 8: 'failure' }, /latest state: failure/],
+    ['newest has no status, older succeeded', [at(8, 'production'), at(7, 'production')], { 7: 'success' }, /latest state: none/],
+    ['newest succeeded, older failed', [at(8, 'production'), at(7, 'production')], { 7: 'failure', 8: 'success' }, undefined],
+    ['preview only', [at(7, 'Preview')], { 7: 'success' }, /no production deployment of commit .*only: Preview/],
+    ['preview and staging only', [at(8, 'staging'), at(7, 'Preview')], { 7: 'success', 8: 'success' }, /only: staging, Preview/],
+    ['newer preview succeeded, production failed', [at(8, 'Preview'), at(7, 'Production')], { 7: 'failure', 8: 'success' }, /latest state: failure/],
+    ['newer preview failed, production succeeded', [at(8, 'Preview'), at(7, 'Production')], { 7: 'success', 8: 'failure' }, undefined],
+    ['GitHub Pages', [at(7, 'github-pages')], { 7: 'success' }, undefined],
+    ['Cloudflare Pages production', [at(7, 'site (Production)')], { 7: 'success' }, undefined],
+    ['Cloudflare Pages preview', [at(7, 'site (Preview)')], { 7: 'success' }, /only: site \(Preview\)/],
+    ['another name marked as production', [at(7, 'live', { production_environment: true })], { 7: 'success' }, undefined],
   ];
-  for (const [deployments, state, deployed] of cases) {
-    const fakeFetch = (async (url: string | URL | Request) => {
-      const text = String(url);
-      if (text.includes('/statuses')) return new Response(JSON.stringify(state === undefined ? [] : [{ state }]));
-      assert.ok(text.includes(`deployments?sha=${sha}`), text);
-      return new Response(JSON.stringify(deployments));
-    }) as typeof fetch;
-    const problem = await githubDeploymentProblem({ fetch: fakeFetch }, slug, sha, 'token');
-    assert.equal(problem === undefined, deployed, `${deployments.length} ${state ?? ''}`);
+  const deploymentFetch = (deployments: unknown[], states: Record<number, string>): typeof fetch => (async (url: string | URL | Request) => {
+    const text = String(url);
+    const id = /deployments\/(\d+)\/statuses/.exec(text)?.[1];
+    if (id !== undefined) {
+      const state = states[Number(id)];
+      return Response.json(state === undefined ? [] : [{ state }]);
+    }
+    assert.ok(text.includes(`deployments?sha=${sha}`), text);
+    return Response.json(deployments);
+  }) as typeof fetch;
+  for (const [name, deployments, states, expected] of cases) {
+    const problem = await githubDeploymentProblem({ fetch: deploymentFetch(deployments, states) }, slug, sha, 'token');
+    if (expected === undefined) assert.equal(problem, undefined, name);
+    else assert.match(problem ?? 'reported as deployed', expected, name);
   }
+  const unreadable = deploymentFetch([at(8, 'production', { id: 'x' }), at(7, 'production')], { 7: 'success' });
+  await assert.rejects(githubDeploymentProblem({ fetch: unreadable }, slug, sha, 'token'), /deployment .*could not be read/, 'an unreadable deployment never falls back to an older success');
 });
 
 test('BULLPEN-134: ui-smoke proof needs the commit\'s ui-smoke job passed and its artifact kept; before is main\'s previous one', async () => {
@@ -265,7 +286,7 @@ test('BULLPEN-761: open pull requests on both pages are listed, and a list that 
 });
 
 test('BULLPEN-761: a deployment on the second page counts', async () => {
-  const fetchPages = pagedFetch({ '/deployments': [[{ id: 1 }], [{ id: 2 }]], '/1/statuses': [[{ state: 'failure' }]], '/2/statuses': [[{ state: 'success' }]] }, {});
+  const fetchPages = pagedFetch({ '/deployments': [[{ id: 1, environment: 'production' }], [{ id: 2, environment: 'production' }]], '/1/statuses': [[{ state: 'failure' }]], '/2/statuses': [[{ state: 'success' }]] }, {});
   assert.equal(await githubDeploymentProblem({ fetch: fetchPages }, SLUG, PRIVATE_SHA, 'token'), undefined);
 });
 

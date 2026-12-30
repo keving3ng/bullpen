@@ -1191,9 +1191,12 @@ pull request of a PR-mode project. Docs projects and `none` projects are never c
    `deployed` or `current`; a missing or any other state blocks). Bullpen's own project is tied by its self-deploy
    record instead (ticket, commit, release id, passed watch: see Self-deploy). Push projects: the commit must be on
    main (Bullpen fetches main into a fresh repo it owns and walks from the commit), and GitHub must record a
-   deployment of that exact commit whose newest status is `success` (or `inactive`: deployed, then replaced),
-   polled every minute for up to 15 minutes (`GET /repos/<slug>/deployments?sha=`, the project's own GitHub token).
-   GitHub Pages and most CI deploy actions record these; a push project whose deploy records none blocks. Then the
+   production deployment of that exact commit. Only the newest one counts, and its newest status must be `success`
+   (or `inactive`: deployed, then replaced), polled every minute for up to 15 minutes
+   (`GET /repos/<slug>/deployments?sha=`, the project's own GitHub token). Production means GitHub marks the
+   deployment `production_environment`, or its environment is named `production`, `github-pages` or
+   `<project> (Production)` (any case). GitHub Pages and most CI deploy actions record these; a push project whose
+   deploy records none, or only previews or staging, blocks (BULLPEN-745). Then the
    health URL must answer 2xx. The Keg release fields (`commit`, `state`) are read tolerantly (`commit_sha`,
    `status` too); a release record Bullpen cannot read blocks the ticket. A row with no commit or state (a plain
    `keg deploy`, as vivisualizer's) gets both from the deploy job it names (`GET /api/jobs/<job>`): the job's
