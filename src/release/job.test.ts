@@ -1415,14 +1415,18 @@ test('BULLPEN-760: a pause that could not be read never lets a release submit, a
 });
 
 test('BULLPEN-163: shutdown while a release runs before Keg accepts it stops it, revokes its credential, and ends it', async () => {
-  const h = setup({ runUntilAborted: true, accepted: false });
-  await h.beats(1);
+  let runStarted = (): void => undefined;
+  const started = new Promise<void>((resolve) => { runStarted = resolve; });
+  const h = setup({ runUntilAborted: true, accepted: false, during: (step) => { if (step === 'run') runStarted(); } });
+  await h.job.tick();
+  await started;
   assert.equal(h.minted.length, 1, 'the release minted its credential before shutdown');
+  assert.equal(h.revoked.length, 0, 'the release is still running at shutdown');
   await h.job.stop();
   assert.equal(h.revoked.length, 1, 'shutdown revokes the release credential');
   const row = h.db.prepare('SELECT state, reason FROM self_releases').get() as { state: string; reason: string };
-  assert.equal(row.state, 'deferred', 'shutdown defers the release for a later try');
-  assert.match(row.reason, /did not finish/, 'the release records that its self-deploy was stopped');
+  assert.equal(row.state, 'abandoned', 'shutdown ends the release without counting a failed try');
+  assert.equal(row.reason, 'Bullpen shut down before Keg accepted the release', 'the release records why it was stopped');
 });
 
 test('BULLPEN-163: after a restart an accepted release is followed from its record; one Keg never accepted is dropped', async () => {

@@ -48,16 +48,18 @@ test('BULLPEN-675: the reviewed candidate is submitted only when the release job
   assert.match(held.outcome.output, /not submitted: the live release changed/);
 });
 
-test('BULLPEN-675: time spent waiting to submit does not count toward the release time limit, and the limit is not renewed', async () => {
-  const wait = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+test('BULLPEN-675: time spent waiting to submit does not count toward the release time limit, and the limit is not renewed', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
   const work = workTimer(400);
-  await wait(300);
+  t.mock.timers.tick(300);
   work.pause();
-  await wait(200);
-  assert.equal(work.signal.aborted, false);
+  t.mock.timers.tick(500);
+  assert.equal(work.signal.aborted, false, 'waiting time does not count');
   work.resume();
-  await wait(200);
-  assert.equal(work.signal.aborted, true);
+  t.mock.timers.tick(99);
+  assert.equal(work.signal.aborted, false, 'the time left before the wait is still there');
+  t.mock.timers.tick(1);
+  assert.equal(work.signal.aborted, true, 'the limit is not renewed');
 });
 
 test('BULLPEN-583: stopping a release during review submits nothing', async (t) => {

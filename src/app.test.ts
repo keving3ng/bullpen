@@ -219,6 +219,7 @@ test('BULLPEN-700: the built app sends its preflight results to Workbench when t
     app = await buildApp(config, { fetch: fetchFn, readSecretId: async () => 'secret-id', processEnv: { PATH: '/nonexistent', HOME: dataDir }, port: 0 });
     const db = openDatabase(join(dataDir, 'bullpen.db'));
     db.exec("UPDATE jobs SET active = 0 WHERE name <> 'backlog-triage'");
+    recordReadings(db, [{ window: 'five_hour', utilization: 0.01, resetsAt: undefined, status: 'allowed', observedAt: new Date().toISOString(), source: 'probe' }]);
     db.close();
     await app.start();
     const deadline = Date.now() + REPLY_DEADLINE_MS;
