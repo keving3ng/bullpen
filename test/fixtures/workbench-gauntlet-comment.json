@@ -1,0 +1,15 @@
+{
+  "events": [
+    {
+      "id": 4,
+      "task_id": "TST-1",
+      "project_id": "tst",
+      "kind": "comment",
+      "actor": "gauntlet",
+      "body": "Gauntlet round 1 on keving3ng/overpour#7 at aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.\n<findings>\nThe retry loses the cause.\n</findings>",
+      "reply_to": null,
+      "created_at": 1798596582.1586409,
+      "actor_authenticated": true
+    }
+  ]
+}
