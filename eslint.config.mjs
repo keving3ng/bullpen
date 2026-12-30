@@ -95,6 +95,20 @@ const timerRules = {
   ],
 };
 
+const GIT_LOG_GUIDANCE =
+  'Read a bounded git log with boundedLog from src/coordinator/git.ts: it asks for one commit more than the bound, so a cut list says so (BULLPEN-775).';
+const GIT_LOG_HELPER = 'src/coordinator/git.ts';
+const OTHER_COMMANDS_FLAGS = ['src/coordinator/heavy-command.ts', 'src/coordinator/shell-words.ts'];
+const boundedLogRules = {
+  'no-restricted-syntax': [
+    'error',
+    ...["Literal[value='-n']", 'Literal[value=/^--max-count/]', 'TemplateElement[value.raw=/^--max-count/]'].map((selector) => ({
+      selector,
+      message: GIT_LOG_GUIDANCE,
+    })),
+  ],
+};
+
 const bullpen = {
   meta: { name: 'bullpen' },
   rules: {
@@ -155,6 +169,11 @@ export default [
     files: ['src/**/*.ts'],
     ignores: ['src/**/*.test.ts', ...TIMER_MODULES],
     rules: timerRules,
+  },
+  {
+    files: ['src/**/*.ts'],
+    ignores: ['src/**/*.test.ts', GIT_LOG_HELPER, ...OTHER_COMMANDS_FLAGS],
+    rules: boundedLogRules,
   },
   {
     files: ['src/**/*.ts', 'web/**/*.ts'],

@@ -392,7 +392,8 @@ or a network error) make the deploy unhealthy: Bullpen files one P1 Ready ticket
 The morning brief reads Bullpen's self-deploys since the last report with the minter token from Keg's
 `GET /api/services/bullpen/self-deploys`. Routine ones are not mentioned (BULLPEN-50); one line
 says how many were rolled back, did not go out, or went out but failed the health watch. Nothing is said when all went
-fine; when Keg could not be asked the brief says it could not check (BULLPEN-705).
+fine; when Keg could not be asked the brief says it could not check (BULLPEN-705), and when Keg's newest 50 do not reach
+back to the last report it says it could not check the ones before them (BULLPEN-775).
 Revert buttons stay in keg-approver.
 
 ### Morning brief and weekly digest (BULLPEN-50)
@@ -533,7 +534,8 @@ Flow for a bullpen ticket:
         release records one or the releases can't be read, the newest `succeeded` entry
         of `GET /api/services/bullpen/self-deploys?limit=20` is used instead;
      2. only for a first release, the parent of the oldest of the last 50 commits whose message names the
-        ticket id, so a multi-commit ticket is reviewed whole;
+        ticket id, so a multi-commit ticket is reviewed whole. When main holds more than those 50 the release is
+        refused before the tests and the reviewer (BULLPEN-775);
      3. only for a first release, `HEAD~1`.
      A first release is one where Keg answers both reads, no release records a commit, and its whole self-deploy history
      (fewer than 20 entries, all readable) holds no success. When neither read names a live commit and it is not a first
@@ -806,6 +808,9 @@ When they differ (or Keg records none) it:
    release carries one, so Keg records the release as protected (this does not by itself hold it), else
    the oldest trusted ticket. When Keg's list (its newest 50) already has a self-deploy of this commit that Kevin
    rejected or Keg rolled back, superseded or shipped, under any ticket, it is never resubmitted: the head is recorded as failed and Kevin hears once.
+   Two lists that were cut hold a release (BULLPEN-775): Keg's 50 when none is in flight and they do not reach back 6 hours
+   (gate `keg_unread`, error `release_keg_list_cut`), and main's newest 50 commits when Keg's live commit is not on main
+   and more exist (error `release_range_unread`);
    The reviewer's ticket text lists every ticket, but only a trusted ticket's title, description and acceptance (redacted,
    control characters removed; 6,000 characters a ticket and 30,000 together, BULLPEN-483), and only when Workbench
    authenticated its last text editor as the creator, `human` or `claude-mac`. That text says what the change is meant

@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, wr
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import type { Bounded } from '../clients/bounded.js';
 import type { DatabaseSync } from 'node:sqlite';
 import { recordingOwnVersions } from '../store/ticket-versions.js';
 import { openDatabase } from '../store/db.js';
@@ -203,6 +204,7 @@ export interface FakeOptions {
   mintError?: Error;
   selfDeployViews?: (SelfDeployStatus | Error)[];
   selfDeployList?: KegSelfDeployRow[] | Error;
+  selfDeployListCutAt?: number;
   selfDeployGate?: Promise<void>;
   onSelfDeployRead?: (read: number) => void;
   selfDeployRecord?: Record<string, unknown>;
@@ -688,7 +690,7 @@ export function makeHarness(options: FakeOptions): Harness {
       if (view instanceof Error) throw view;
       return view;
     },
-    listSelfDeploys: async (): Promise<KegSelfDeployRow[]> => orThrow(options.selfDeployList ?? []),
+    listSelfDeploys: async (): Promise<Bounded<KegSelfDeployRow>> => ({ items: orThrow(options.selfDeployList ?? []), ...(options.selfDeployListCutAt === undefined ? {} : { cutAt: options.selfDeployListCutAt }) }),
   };
   const pullReads: { url: string; token: string }[] = [];
   const githubPulls: GitHubPullReader = {

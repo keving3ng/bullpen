@@ -17,6 +17,7 @@ import { notesSummary, notesTitle, parseReleasePlain, plainSentences, releaseDes
 import type { ReleaseNotes, ReleaseTicketInput } from './plain-notes.js';
 import { baseProblem, handOffNote, parseAlsoTickets, parseCommitList, ticketsNamedBy } from './scope-check.js';
 import type { RangeCommit } from './scope-check.js';
+import { boundedLog } from '../coordinator/git.js';
 import { sleep } from '../async.js';
 
 export type GitRunner = (args: string[]) => Promise<string>;
@@ -207,27 +208,24 @@ function mentionsTicket(message: string, ticketId: string): boolean {
 }
 
 async function ticketRangeBase(git: GitRunner, ticketId: string): Promise<string | undefined> {
-  const log = await git(['log', '-n', String(TICKET_HISTORY_LIMIT), `--format=%H${FIELD_SEPARATOR_FORMAT}%B${RECORD_SEPARATOR_FORMAT}`, 'HEAD']);
-  let oldest: string | undefined;
-  for (const record of log.split(RECORD_SEPARATOR)) {
-    const [sha, message] = record.trim().split(FIELD_SEPARATOR);
-    if (sha === undefined || message === undefined || !COMMIT_SHA_PATTERN.test(sha)) continue;
-    if (mentionsTicket(message, ticketId)) oldest = sha;
-  }
-  return oldest === undefined ? undefined : `${oldest}~1`;
+  const log = await boundedLog((options) => git(['log', ...options, 'HEAD']), { limit: TICKET_HISTORY_LIMIT, fields: ['%H', '%B'] });
+  if (log.cutAt !== undefined) throw new Refusal(`Keg records no live commit and main holds more than the ${log.cutAt} commits read, so the review could miss part of what main ships; nothing was reviewed or deployed`);
+  const oldest = log.items.filter(([, message]) => mentionsTicket(message, ticketId)).at(-1);
+  return oldest === undefined ? undefined : `${oldest[0]}~1`;
 }
 
 async function ticketRangeBaseOrUndefined(deps: SelfDeployDeps, ticketId: string): Promise<string | undefined> {
   try {
     return await ticketRangeBase(deps.git, ticketId);
   } catch (error) {
+    if (error instanceof Refusal) throw error;
     deps.print(`self-deploy: could not read the ticket's commits: ${error instanceof Error ? error.message : String(error)}`);
     return undefined;
   }
 }
 
 async function chooseDiffBaseFrom(deps: SelfDeployDeps, live: string | undefined, ticketId: string): Promise<string> {
-  if (live !== undefined && (await isAncestor(deps.git, live))) return live;
+  if (live !== undefined) return (await isAncestor(deps.git, live)) ? live : FALLBACK_DIFF_BASE;
   const ticketBase = await ticketRangeBaseOrUndefined(deps, ticketId);
   if (ticketBase !== undefined && (await isAncestor(deps.git, ticketBase))) return ticketBase;
   return FALLBACK_DIFF_BASE;

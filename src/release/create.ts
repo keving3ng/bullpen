@@ -8,7 +8,7 @@ import type { QueryFn } from '../leon/agent.js';
 import { readSelfDeployRecord } from '../coordinator/self-deploy-record.js';
 import { realFsOps } from '../fs-ops.js';
 import type { Notice } from '../messaging/notifier.js';
-import { getSelfDeploy, lastSucceededCommit, liveReleaseCommit, SELF_DEPLOY_SERVICE } from '../selfdeploy/submit.js';
+import { getSelfDeploy, liveReleaseCommit, SELF_DEPLOY_SERVICE } from '../selfdeploy/submit.js';
 import type { KegConnection } from '../selfdeploy/submit.js';
 import type { Attest } from '../selfdeploy/reviewer-attestation.js';
 import type { Redactor } from '../store/redact.js';
@@ -17,6 +17,7 @@ import { CANDIDATE_BRANCH_PREFIX } from './candidate.js';
 import { landedTickets } from './landed.js';
 import { mainCommitsSince } from './history.js';
 import { ReleaseJob } from './job.js';
+import { listedLiveCommit } from './plan.js';
 import { hasTestMemory } from './test-memory.js';
 import { createCloseJudge } from './judge.js';
 import { CREDENTIAL_TTL_SECONDS } from './store.js';
@@ -71,9 +72,7 @@ function createReleaseKeg(options: ReleaseJobOptions): ReleaseKeg {
       try {
         return await liveReleaseCommit(await connection(), options.fetch);
       } catch {
-        return lastSucceededCommit(
-          (await selfDeploys()).flatMap((row) => (row.commitSha === null ? [] : [{ state: row.state, commitSha: row.commitSha }])),
-        );
+        return listedLiveCommit(await selfDeploys());
       }
     },
     selfDeploy: async (id) => getSelfDeploy(await connection(), id, options.fetch),

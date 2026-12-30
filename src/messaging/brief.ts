@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
 import { KEG_MINTER_NAME } from '../clients/keg.js';
+import type { Bounded } from '../clients/bounded.js';
 import type { KegSelfDeployRow, QuietRestart } from '../clients/keg-self-deploys.js';
 import { parkedSelfDeploys } from '../coordinator/awaiting-deploy.js';
 import type { ParkedSelfDeploy } from '../coordinator/awaiting-deploy.js';
@@ -953,7 +954,7 @@ export interface BriefRunnerDeps {
   staleWaits?: () => Promise<StaleWaitGroup[]>;
   stuckWork?: (now: Date) => Promise<StuckWork>;
   failoverLine?: () => string;
-  selfDeploys?: (sinceIso: string) => Promise<KegSelfDeployRow[]>;
+  selfDeploys?: (sinceIso: string) => Promise<Bounded<KegSelfDeployRow>>;
   quietRestarts?: () => Promise<QuietRestart[]>;
   ticketState?: (id: string) => Promise<TicketState>;
   flow?: () => Promise<Flow | undefined>;
@@ -1064,8 +1065,9 @@ async function missingKegTokensOrEmpty(deps: BriefRunnerDeps, unread: string[]):
 async function selfDeploysOrUndefined(deps: BriefRunnerDeps, now: Date, windowMs: number, unread: string[] = []): Promise<KegSelfDeployRow[] | undefined> {
   if (deps.selfDeploys === undefined) return undefined;
   try {
-    const rows = await deps.selfDeploys(new Date(now.getTime() - windowMs).toISOString());
+    const { items: rows, cutAt } = await deps.selfDeploys(new Date(now.getTime() - windowMs).toISOString());
     recordSelfDeploys(deps.db, rows);
+    if (cutAt !== undefined) unread.push(`${UNREAD_DEPLOYS} before the newest ${cutAt}`);
     return rows;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);

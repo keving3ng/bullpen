@@ -263,7 +263,7 @@ export interface SupervisorDeps {
   kegMinter?: Pick<KegMinterClient, 'mintCredential' | 'revokeCredential'>;
   kegSelfDeploys?: {
     getSelfDeploy(id: string, minterToken: string): Promise<SelfDeployStatus>;
-    listSelfDeploys?(sinceIso: string, minterToken: string): Promise<KegSelfDeployRow[]>;
+    listSelfDeploys?(sinceIso: string, minterToken: string): Promise<Bounded<KegSelfDeployRow>>;
   };
   onPushDeployDone?: (deploy: PushDeployDone) => void;
   githubPulls?: GitHubPullReader;
@@ -3007,10 +3007,11 @@ export class Supervisor {
       const list = this.deps.kegSelfDeploys?.listSelfDeploys;
       const [minterToken] = await this.minterTokenIfAny();
       if (list === undefined || minterToken === undefined) throw new Error("Bullpen cannot read Keg's self-deploy list");
-      const rows = await list(run.startedAt, minterToken);
-      return rows
+      const { items: rows, cutAt } = await list(run.startedAt, minterToken);
+      const own = rows
         .filter((row) => row.ticket === run.ticketId)
         .map((row) => `self-deploy ${row.id} (${row.state}${row.commitSha === null ? '' : `, commit ${row.commitSha}`})`);
+      return cutAt === undefined ? own : [...own, `and maybe more: Keg listed only its newest ${cutAt} self-deploys, which do not reach back to the start of this run`];
     }, PRIOR_EFFECTS_TIMEOUT_MS);
   }
 

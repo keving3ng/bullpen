@@ -108,7 +108,7 @@ function depsFor(recorded: Recorded): LeonToolDeps {
     projects: PROJECTS,
     workbench: workbenchFor(recorded),
     keg: { serviceStatus: async (service) => ({ service, healthy: true, detail: {} }) },
-    selfDeploys: async () => [],
+    selfDeploys: async () => ({ items: [] }),
     secretStoreHealth: async () => ({ reachable: true, state: 'up', checkedAt: '2026-12-01T00:00:00Z', lastReachedAt: null }),
     supervisor: {
       dispatch: async (input) => {

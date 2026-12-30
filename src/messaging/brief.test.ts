@@ -668,13 +668,14 @@ test('BULLPEN-705: the brief runner asks Keg for deploys since the last brief an
   const asked: string[] = [];
   h.deps.selfDeploys = async (sinceIso) => {
     asked.push(sinceIso);
-    return [selfDeployRow({ state: 'rolled_back' })];
+    return { items: [selfDeployRow({ state: 'rolled_back' })], cutAt: 50 };
   };
   const twoDaysBack = new Date(BRIEF_NOW.getTime() - 48 * HOUR_MS).toISOString();
   assert.equal(await createBriefRunner(h.deps)(briefJob(twoDaysBack), BRIEF_NOW), 'ok');
   assert.deepEqual(asked, [twoDaysBack]);
   assert.match(h.sent[0] ?? '', /^Problem: .*one of Bullpen's own deploys went wrong/m);
   assert.ok(storedDetail(h).includes("Bullpen's own deploys since the last report: 1 rolled back."), storedDetail(h));
+  assert.match(h.sent[0] ?? '', /^Could not check: Bullpen's own deploys before the newest 50\.$/m, 'BULLPEN-775');
   h.deps.selfDeploys = async () => {
     throw new Error('keg down');
   };
@@ -692,7 +693,7 @@ test('BULLPEN-201: the weekly digest shows how many releases needed Kevin over 3
   const routine = Array.from({ length: 99 }, (_, n) => selfDeployRow({ id: id(n) }));
   const large = selfDeployRow({ id: id(100), state: 'pending_approval', classification: 'large', releaseId: null });
   let listed: KegSelfDeployRow[] = [...routine, large];
-  h.deps.selfDeploys = async () => listed;
+  h.deps.selfDeploys = async () => ({ items: listed });
   assert.equal(await createBriefRunner(h.deps)(briefJob(BRIEF_SINCE.toISOString()), BRIEF_NOW), 'ok');
   listed = [{ ...large, state: 'succeeded', approved: true }, selfDeployRow({ id: id(200), approved: true, createdAtMs: BRIEF_NOW.getTime() - 31 * 24 * HOUR_MS })];
   assert.equal(await createDigestRunner(h.deps)(briefJob(DIGEST_SINCE.toISOString()), BRIEF_NOW), 'ok');

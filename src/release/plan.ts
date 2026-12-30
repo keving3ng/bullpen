@@ -1,5 +1,7 @@
+import type { Bounded } from '../clients/bounded.js';
 import type { KegSelfDeployRow } from '../clients/keg-self-deploys.js';
 import { ticketsNamedBy } from '../selfdeploy/scope-check.js';
+import { lastSucceededCommit } from '../selfdeploy/submit.js';
 
 export const RELEASE_TICKET_PREFIX = 'BULLPEN';
 const MAX_TITLE_CHARS = 120;
@@ -52,9 +54,19 @@ export function releaseTitle(tickets: readonly string[]): string {
   return title;
 }
 
-export type KegReadiness = { kind: 'ok' } | { kind: 'in_flight'; id: string };
+export type KegReadiness = { kind: 'ok' } | { kind: 'in_flight'; id: string } | { kind: 'unread'; cutAt: number };
 
-export function kegReadiness(rows: readonly KegSelfDeployRow[]): KegReadiness {
-  const inFlight = rows.find((row) => !TERMINAL_STATES.includes(row.state));
-  return inFlight === undefined ? { kind: 'ok' } : { kind: 'in_flight', id: inFlight.id };
+const READINESS_REACH_MS = 6 * 60 * 60 * 1000;
+
+export function kegReadiness({ items, cutAt }: Bounded<KegSelfDeployRow>, now: Date): KegReadiness {
+  const inFlight = items.find((row) => !TERMINAL_STATES.includes(row.state));
+  if (inFlight !== undefined) return { kind: 'in_flight', id: inFlight.id };
+  const reachesBack = items.some((row) => row.createdAtMs <= now.getTime() - READINESS_REACH_MS);
+  return cutAt === undefined || reachesBack ? { kind: 'ok' } : { kind: 'unread', cutAt };
+}
+
+export function listedLiveCommit({ items, cutAt }: Bounded<KegSelfDeployRow>): string | undefined {
+  const commit = lastSucceededCommit(items.flatMap((row) => (row.commitSha === null ? [] : [{ state: row.state, commitSha: row.commitSha }])));
+  if (commit === undefined && cutAt !== undefined) throw new Error(`none of the newest ${cutAt} self-deploys Keg lists succeeded, and it holds more, so the live commit is unknown`);
+  return commit;
 }

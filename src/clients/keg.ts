@@ -1,4 +1,5 @@
 import { parseQuietRestarts, parseSelfDeployList, SELF_DEPLOYS_LIST_LIMIT, SELF_DEPLOYS_LIST_PATH } from './keg-self-deploys.js';
+import type { Bounded } from './bounded.js';
 import type { KegSelfDeployRow, QuietRestart } from './keg-self-deploys.js';
 import { isRecord } from '../errors.js';
 
@@ -44,7 +45,7 @@ export interface KegMinterClient {
   mintCredential(request: KegMintRequest, minterToken: string): Promise<MintedKegCredential>;
   revokeCredential(id: string, minterToken: string): Promise<void>;
   serviceCatalog(minterToken: string): Promise<KegServiceCatalog>;
-  listSelfDeploys(sinceIso: string, minterToken: string): Promise<KegSelfDeployRow[]>;
+  listSelfDeploys(sinceIso: string, minterToken: string): Promise<Bounded<KegSelfDeployRow>>;
   releaseBranchPrefix(minterToken: string): Promise<string | undefined>;
   listQuietRestarts(minterToken: string): Promise<QuietRestart[]>;
 }

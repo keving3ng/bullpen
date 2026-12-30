@@ -1,3 +1,5 @@
+import { servedUpTo } from './bounded.js';
+import type { Bounded } from './bounded.js';
 import { isRecord } from '../errors.js';
 
 export const SELF_DEPLOYS_LIST_PATH = '/api/services/bullpen/self-deploys';
@@ -113,15 +115,14 @@ function rowOf(entry: unknown): KegSelfDeployRow | undefined {
   };
 }
 
-export function parseSelfDeployList(payload: unknown, sinceMs: number): KegSelfDeployRow[] | undefined {
+export function parseSelfDeployList(payload: unknown, sinceMs: number): Bounded<KegSelfDeployRow> | undefined {
   const items = isRecord(payload) ? payload['items'] : undefined;
   if (!Array.isArray(items)) return undefined;
-  const rows: KegSelfDeployRow[] = [];
-  for (const entry of items) {
-    const row = rowOf(entry);
-    if (row !== undefined && row.createdAtMs >= sinceMs) rows.push(row);
-  }
-  return rows;
+  const listed = items.map(rowOf).filter((row) => row !== undefined);
+  const rows = listed.filter((row) => row.createdAtMs >= sinceMs);
+  const { cutAt } = servedUpTo(items, SELF_DEPLOYS_LIST_LIMIT);
+  const reachesBack = rows.length < listed.length;
+  return cutAt === undefined || reachesBack ? { items: rows } : { items: rows, cutAt };
 }
 
 function quietRestartOf(entry: unknown): QuietRestart | undefined {

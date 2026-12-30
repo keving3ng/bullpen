@@ -88,7 +88,7 @@ function makeFake(options: FakeOptions = {}): Fake {
     if (args[0] === 'merge-base' && options.liveIsAncestor === false) throw new Error('not an ancestor');
     if (args[0] === 'diff' && args.includes('--name-only')) return [...(options.diff ?? DEFAULT_DIFF).matchAll(/^diff --git a\/\S+ b\/(\S+)$/gm)].map((match) => match[1]).join('\n');
     if (args[0] === 'diff') return options.diff ?? DEFAULT_DIFF;
-    if (args[0] === 'log') return options.log ?? '';
+    if (args[0] === 'log') return args.includes('-z') ? (options.log ?? '').replaceAll('\x1e', '\x00') : options.log ?? '';
     if (args[0] === 'ls-tree') return ['src/x.ts', ...Object.keys(options.docs ?? {})].join('\n');
     if (args[0] === 'show') return options.docs?.[(args[1] ?? '').replace(`${LIVE}:`, '')] ?? '';
     return '';
@@ -447,6 +447,15 @@ test('with no Keg base and no commit naming the ticket, the diff base is HEAD~1'
   fake.deps.env = { ...ENV, BULLPEN_SELF_DEPLOY_ALSO: 'BULLPEN-310' };
   assert.equal(await runSelfDeploy(fake.deps), EXIT_OK);
   assert.equal(diffBaseOf(fake), FALLBACK_DIFF_BASE);
+});
+
+test('BULLPEN-775: a first release whose history is longer than the 50 commits read is refused before the review, and one of exactly 50 is not', async () => {
+  for (const [count, code] of [[50, EXIT_OK], [51, EXIT_FAIL]] as const) {
+    const fake = makeFake({ releases: NO_RELEASES, recent: listed([]), log: Array.from({ length: count }, () => logRecord(FIRST_TICKET_COMMIT, 'Push health (BULLPEN-31)')).join('') });
+    assert.equal(await runSelfDeploy(fake.deps), code, String(count));
+    assert.equal(fake.printed.join('\n').includes('main holds more than the 50 commits read'), code === EXIT_FAIL);
+    assert.equal(fake.reviewerPrompts.length > 0, code === EXIT_OK);
+  }
 });
 
 test('an unreadable releases list falls back to the newest succeeded self-deploy', async () => {

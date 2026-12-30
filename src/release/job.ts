@@ -233,7 +233,7 @@ function plainFailure(reason: string): string {
 
 export interface ReleaseKeg {
   liveCommit(): Promise<string | undefined>;
-  selfDeploys(): Promise<KegSelfDeployRow[]>;
+  selfDeploys(): Promise<Bounded<KegSelfDeployRow>>;
   selfDeploy(id: string): Promise<SelfDeployStatus>;
   mint(anchor: string, subject: string): Promise<{ id: string; token: string }>;
   takesReleaseBranches(): Promise<boolean>;
@@ -799,13 +799,19 @@ export class ReleaseJob {
     if (base !== head && (await this.joinedLiveCandidate(head, base))) return this.gate('joined_candidate', head);
     if (base === head) return this.gate('already_live', head);
     if (finalReleaseOf(deps.db, head) !== undefined) return this.gate('already_final', head);
-    const kegRows = await deps.keg.selfDeploys();
+    const listed = await deps.keg.selfDeploys();
+    const kegRows = listed.items;
     recordSelfDeploys(deps.db, kegRows);
-    const readiness = kegReadiness(kegRows);
+    const readiness = kegReadiness(listed, deps.now());
+    if (readiness.kind === 'unread' && this.lastGate !== 'keg_unread') this.kegListCut(readiness.cutAt);
     if (readiness.kind !== 'ok') return this.gate(`keg_${readiness.kind}`, head);
     if (this.batchesForSprint()) return this.gate('sprint_batch', head);
     this.lastGate = undefined;
     return { head, base, kegRows };
+  }
+
+  private kegListCut(cutAt: number): void {
+    this.event('error', { stage: 'release_keg_list_cut', message: `Keg lists only its newest ${cutAt} self-deploys and they do not reach back far enough, so whether one is still in flight is unknown` });
   }
 
   private batchesForSprint(): boolean {
@@ -1290,7 +1296,8 @@ export class ReleaseJob {
 
   private async changedSinceReview(plan: Plan): Promise<string | undefined> {
     if ((await this.deps.keg.liveCommit()) !== plan.base) return 'the live release changed since the review';
-    const readiness = kegReadiness(await this.deps.keg.selfDeploys());
+    const readiness = kegReadiness(await this.deps.keg.selfDeploys(), this.deps.now());
+    if (readiness.kind === 'unread') this.kegListCut(readiness.cutAt);
     return readiness.kind === 'ok' ? undefined : `Keg is not ready (${readiness.kind})`;
   }
 

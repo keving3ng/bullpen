@@ -443,6 +443,7 @@ test('BULLPEN-187: a retried attempt\'s prompt names the commit, pull request an
       fixture: 'stream-error.jsonl', exit: 1, ...selfProject,
       gitResult: ticketLog({ code: 0, stdout: `${pushed}\x00Fix ${TICKET_ID}: timer\x00${'d'.repeat(40)}\x00BULLPEN-187: POUR-70 is another ticket\x00` }, branchHead), openPulls: [pull], selfDeployList: [selfDeploy, { ...selfDeploy, id: 'sd-other', ticket: 'POUR-8' }],
     }, [new RegExp(`main naming ${TICKET_ID} since this run began: ${pushed}; branch bullpen/${TICKET_ID} on the remote at e{40} `), new RegExp(`from bullpen/${TICKET_ID}: ${pull}`), /asked for: self-deploy sd-187 \(pending_approval, commit c{40}\)$/m]],
+    ['BULLPEN-775: Keg lists no self-deploy of the ticket, but its list was cut', { fixture: 'stream-error.jsonl', exit: 1, ...selfProject, openPulls: [], selfDeployList: [], selfDeployListCutAt: 50 }, [/asked for: and maybe more: Keg listed only its newest 50 self-deploys/]],
     ['Opus retry, other Keg project: the deploy command Bullpen saw', {
       fixture: 'stream-ok.jsonl', ticketFields: { implementationModel: 'haiku' }, results: [HAIKU_BLOCKED, DONE_RESULT], openPulls: [],
     }, [/since this run began: none/, /bullpen\/POUR-7: none/, /asked for: the deploy command ran 1 time /]],

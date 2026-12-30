@@ -8,6 +8,7 @@ import { z } from 'zod';
 import { KegError } from '../clients/keg.js';
 import type { KegClient } from '../clients/keg.js';
 import type { KegPrototypesClient } from '../clients/keg-prototypes.js';
+import type { Bounded } from '../clients/bounded.js';
 import type { KegSelfDeployRow } from '../clients/keg-self-deploys.js';
 import { errorMessage } from '../errors.js';
 import { WorkbenchError } from '../clients/workbench.js';
@@ -37,7 +38,7 @@ export interface LeonToolDeps {
   workbench: WorkbenchClient;
   recordKevinDecision?: KevinDecisionRecorder;
   keg: KegClient;
-  selfDeploys: (sinceIso: string) => Promise<KegSelfDeployRow[]>;
+  selfDeploys: (sinceIso: string) => Promise<Bounded<KegSelfDeployRow>>;
   secretStoreHealth: () => Promise<SecretStoreHealth>;
   now?: () => Date;
   supervisor: Pick<Supervisor, 'dispatch' | 'stop' | 'message' | 'activeRuns'>;

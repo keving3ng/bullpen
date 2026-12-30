@@ -186,7 +186,7 @@ function harness(projects: ProjectConfig[] = PROJECTS, extraSelfCreators: string
     projects,
     workbench,
     keg,
-    selfDeploys: async () => [],
+    selfDeploys: async () => ({ items: [] }),
     secretStoreHealth: notUsed,
     supervisor: {
       dispatch: async (input) => {
@@ -1395,10 +1395,10 @@ test("BULLPEN-51: self_deploy_status reads Keg's self-deploys, filters by ticket
   const created = Date.parse('2026-12-04T10:00:00Z');
   h.deps.selfDeploys = async (sinceIso) => {
     asked.push(sinceIso);
-    return [
+    return { cutAt: 50, items: [
       { id: 'sd_1', state: 'succeeded', ticket: 'BULLPEN-48', commitSha: 'abc', createdAtMs: created, releaseId: 'rel_1', watchResult: 'passed', classification: 'routine', approved: true, files: 3, lines: 40 },
       { id: 'sd_2', state: 'awaiting_approval', ticket: 'BULLPEN-50', commitSha: 'def', createdAtMs: created, releaseId: null, watchResult: null, classification: 'large', approved: false, files: null, lines: null },
-    ];
+    ] };
   };
   h.db.prepare(`INSERT INTO self_releases (id, started_at, head, tickets, anchor, state, ended_at, findings) VALUES ('r1', '2026-12-05T07:00:00Z', 'h1', '["BULLPEN-48","BULLPEN-94"]', 'BULLPEN-48', 'failed', '2026-12-05T08:00:00Z', '[{"severity":"important","ticket":"BULLPEN-94","text":"src/x.ts: setup stalls"}]')`).run();
   h.db.prepare("INSERT INTO runs (id, project, ticket, directive, status, started_at, self_deploy_id, self_deploy_commit, self_deploy_parked_at) VALUES ('run-p', 'bullpen', 'BULLPEN-50', 0, 'awaiting_deploy', '2026-12-04T09:00:00Z', 'sd_2', 'def', '2026-12-04T10:05:00Z')").run();
@@ -1406,6 +1406,7 @@ test("BULLPEN-51: self_deploy_status reads Keg's self-deploys, filters by ticket
   const all = await call(h, 'self_deploy_status', {});
   assert.equal(all.isError, false, all.text);
   assert.equal(asked[0], '2026-12-04T12:00:00.000Z');
+  assert.match(all.text, /and more: Keg lists only its newest 50 self-deploys/, 'BULLPEN-775');
   const rows = JSON.parse(unfenceFrom(all.text, 'keg'));
   assert.deepEqual(rows.map((row: { id: string }) => row.id), ['sd_1', 'sd_2']);
   assert.deepEqual(rows[0], { id: 'sd_1', state: 'succeeded', ticket: 'BULLPEN-48', commit: 'abc', createdAt: '2026-12-04T10:00:00.000Z', releaseId: 'rel_1', watch: 'passed', classification: 'routine', approved: true });

@@ -44,13 +44,15 @@ export function buildSelfDeployStatusTool(deps: LeonToolDeps): SdkMcpToolDefinit
     async (input) => {
       const now = deps.now?.() ?? new Date();
       const since = new Date(now.getTime() - input.hours * MS_PER_HOUR).toISOString();
-      const rows = (await deps.selfDeploys(since)).filter((row) => sameTicket(row.ticket, input.ticket));
+      const listed = await deps.selfDeploys(since);
+      const rows = listed.items.filter((row) => sameTicket(row.ticket, input.ticket));
       const parked = parkedSelfDeploys(deps.db)
         .filter((entry) => sameTicket(entry.ticket, input.ticket))
         .map((entry) => ({ ticket: entry.ticket, selfDeployId: entry.selfDeployId, parkedAt: entry.parkedAt }));
       return [
         `Keg self-deploys since ${since}:`,
         fenceUntrusted('keg', JSON.stringify(rows.map(rowForLeon))),
+        ...(listed.cutAt === undefined ? [] : [`and more: Keg lists only its newest ${listed.cutAt} self-deploys, so older ones since then are missing here.`]),
         'Parked in Bullpen, waiting for Kevin\'s keg-stamper approval (empty: none):',
         fenceUntrusted('coordinator', JSON.stringify(parked)),
         'Whole-main releases the reviewer refused, with its blocking findings (empty: none):',

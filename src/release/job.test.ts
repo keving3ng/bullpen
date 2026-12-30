@@ -100,6 +100,7 @@ interface Setup {
   retryInFlight?: (releaseId: string) => boolean;
   base?: string | undefined;
   kegRows?: KegSelfDeployRow[];
+  kegRowsCutAt?: number;
   kegRowsAfterRun?: KegSelfDeployRow[];
   activeRuns?: RunSummary[];
   finishesFirst?: Record<string, string>;
@@ -282,7 +283,11 @@ function setup(options: Setup = {}) {
     keg: {
       takesReleaseBranches: async () => options.mantaTakesSideBranches ?? true,
       liveCommit: async () => clock.base,
-      selfDeploys: async () => (options.kegListDown === true ? Promise.reject(new KegError('keg unreachable', 0)) : runs.length > 0 ? (options.kegRowsAfterRun ?? options.kegRows) ?? [] : options.kegRows ?? []),
+      selfDeploys: async () => {
+        if (options.kegListDown === true) throw new KegError('keg unreachable', 0);
+        const items = (runs.length > 0 ? (options.kegRowsAfterRun ?? options.kegRows) : options.kegRows) ?? [];
+        return options.kegRowsCutAt === undefined ? { items } : { items, cutAt: options.kegRowsCutAt };
+      },
       selfDeploy: async (id) => ((options.selfDeployGone === true) ? Promise.reject(new KegError('gone', options.goneStatus ?? 404)) : { id, state: 'succeeded', workbench_task_id: minted.at(-1) ?? 'BULLPEN-94', commit_sha: lastCommit, created_at: clock.now.getTime(), release_id: RELEASE_ID, watch_result: 'passed', watch_reason: null, error: null, code: null, ...options.status }),
       mint: async (anchor) => {
         if (options.unknown?.includes(anchor) === true) throw new KegError('provenance unavailable', 409, 'provenance_unavailable');
@@ -431,6 +436,21 @@ test('BULLPEN-366: a start that holds names its gate in one event, logged again 
     await h.beats(2);
     const gates = listEvents(h.db, 0, 50).filter((entry) => entry.payload['stage'] === 'release_gate').map((entry) => entry.payload['gate']);
     assert.deepEqual(gates, expected, name);
+  }
+});
+
+test('BULLPEN-775: a full Keg list of only recent self-deploys starts no release and is reported once, and one that reaches back does not hold it', async () => {
+  const full = (oldestMs: number): KegSelfDeployRow[] => Array.from({ length: 50 }, (_, index) => row('succeeded', index === 49 ? oldestMs : START.getTime() - 60_000));
+  const cases: Array<[string, Setup, number, string[]]> = [
+    ['all recent', { kegRows: full(START.getTime() - HOUR_MS), kegRowsCutAt: 50 }, 0, ['release_keg_list_cut']],
+    ['reaches back a day', { kegRows: full(START.getTime() - 24 * HOUR_MS), kegRowsCutAt: 50 }, 1, []],
+    ['whole list, all recent', { kegRows: full(START.getTime() - HOUR_MS) }, 1, []],
+  ];
+  for (const [name, options, runs, expected] of cases) {
+    const h = setup(options);
+    await h.beats(2);
+    const errors = listEvents(h.db, 0, 50).filter((entry) => entry.kind === 'error').map((entry) => entry.payload['stage']);
+    assert.deepEqual([h.runs.length, errors], [runs, expected], name);
   }
 });
 

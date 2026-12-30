@@ -214,7 +214,7 @@ test('listSelfDeploys reads bullpen\'s self-deploys with the minter bearer and k
   const rows = await minterClient(fake.fetch).listSelfDeploys(since, MINTER_TOKEN);
   assert.equal(fake.calls[0]?.url, 'http://keg.test/api/services/bullpen/self-deploys?limit=50');
   assert.equal(fake.calls[0]?.headers['Authorization'], `Bearer ${MINTER_TOKEN}`);
-  assert.deepEqual(rows, [
+  assert.deepEqual(rows, { items: [
     {
       id: 'b'.repeat(32), state: 'succeeded', ticket: 'BULLPEN-35', commitSha: 'e'.repeat(40), createdAtMs: inWindow, releaseId: 'rel_1',
       watchResult: 'passed', classification: 'routine', approved: false, files: 2, lines: 30,
@@ -223,7 +223,16 @@ test('listSelfDeploys reads bullpen\'s self-deploys with the minter bearer and k
       id: 'd'.repeat(32), state: 'rolled_back', ticket: null, commitSha: null, createdAtMs: inWindow, releaseId: null,
       watchResult: null, classification: null, approved: true, files: 1, lines: 5,
     },
-  ]);
+  ] });
+});
+
+test('BULLPEN-775: a full page of self-deploys says it was cut unless it reaches back past the time asked for', async () => {
+  const since = Date.parse('2026-12-03T13:00:00.000Z');
+  const page = (count: number, oldestMs: number): unknown[] => Array.from({ length: count }, (_, index) => ({ id: `sd-${index}`, state: 'succeeded', created_at: index === count - 1 ? oldestMs : since + 1000 }));
+  for (const [count, oldestMs, expected] of [[49, since, [49, undefined]], [50, since, [50, 50]], [50, since - 1, [49, undefined]]] as const) {
+    const listed = await minterClient(makeBodyFake(200, { items: page(count, oldestMs) }).fetch).listSelfDeploys(new Date(since).toISOString(), MINTER_TOKEN);
+    assert.deepEqual([listed.items.length, listed.cutAt], expected);
+  }
 });
 
 test('BULLPEN-600: listQuietRestarts reads the restarts Keg reports, and none from a Keg without the field', async () => {
