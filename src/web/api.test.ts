@@ -337,9 +337,11 @@ test('jobs omit the prompt of an unapproved prompt job and keep approved and bui
     const jobs = (await getJson(h, '/api/jobs')).body as Record<string, unknown>[];
     assert.doesNotMatch(JSON.stringify(jobs), /prompt text|"seed"/, 'no prompt without a session');
     const byName = new Map(((await getJson(h, '/api/jobs', true)).body as Record<string, unknown>[]).map((job) => [job['name'], job]));
-    const pending = byName.get('pending-job');
-    assert.equal(pending?.['approved'], false);
-    assert.equal(Object.hasOwn(pending ?? {}, 'prompt'), false);
+    for (const name of ['pending-job', 'unrecorded-job']) {
+      const unapproved = byName.get(name);
+      assert.equal(unapproved?.['approved'], false, `BULLPEN-756: ${name}`);
+      assert.equal(Object.hasOwn(unapproved ?? {}, 'prompt'), false, name);
+    }
     assert.equal(JSON.stringify(jobs).includes('pending prompt text'), false);
     assert.equal(byName.get('approved-job')?.['prompt'], 'approved prompt text');
     assert.equal(byName.get('approved-job')?.['approved'], true);
@@ -348,6 +350,7 @@ test('jobs omit the prompt of an unapproved prompt job and keep approved and bui
     const pending = proposeStandingDirective(db, redactor, 'standing job');
     const approved = recordDirectDirective(db, redactor, 'approved job', { messageId: 1, text: 'approved job' });
     insertJob(db, { name: 'pending-job', kind: 'prompt', schedule: 'every 10m', prompt: 'pending prompt text', delivery: 'none', active: true, directiveId: pending.id });
+    insertJob(db, { name: 'unrecorded-job', kind: 'prompt', schedule: 'every 10m', prompt: 'unrecorded prompt text', delivery: 'none', active: true, directiveId: undefined });
     insertJob(db, { name: 'approved-job', kind: 'prompt', schedule: 'every 10m', prompt: 'approved prompt text', delivery: 'none', active: true, directiveId: approved.id });
     insertJob(db, { name: 'builtin-beat', kind: 'heartbeat', schedule: 'every 10m', prompt: 'seed', delivery: 'none', active: true, directiveId: undefined });
   });

@@ -97,6 +97,21 @@ test('prompt job with inactive directive is skipped', async () => {
   assert.deepEqual(calls, ['news']);
 });
 
+test('BULLPEN-756: a prompt job with no approval record runs neither on schedule nor by name', async () => {
+  const calls: string[] = [];
+  const { db, scheduler } = setup('2026-12-02T13:01:00Z', async (job) => {
+    calls.push(job.name);
+    return 'ok';
+  });
+  insertJob(db, {
+    name: 'news', kind: 'prompt', schedule: 'daily 08:00', prompt: 'news', delivery: 'none', active: true, directiveId: undefined,
+  });
+  await scheduler.tick();
+  assert.equal(await scheduler.runNow('news'), 'skipped');
+  assert.deepEqual(calls, []);
+  assert.deepEqual(listEvents(db, 0, 100).map((event) => [event.kind, event.payload['reason']]), [['job_skipped', 'directive_inactive'], ['job_skipped', 'directive_inactive']]);
+});
+
 test('overlapping fire skipped', async () => {
   let release: (status: JobRunResult) => void = () => undefined;
   const calls: string[] = [];
