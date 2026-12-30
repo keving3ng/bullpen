@@ -6,7 +6,8 @@ import assert from 'node:assert/strict';
 import { readDocsCheckBase, writeDocsCheckBase } from '../store/docs-check.js';
 import { MUTED_PUSH_STAGE, mutePushes } from '../store/push-mutes.js';
 import { existsSync } from 'node:fs';
-import { appendEvent } from '../store/events.js';
+import { appendEvent, listEvents } from '../store/events.js';
+import { publicEvent } from '../web/chat-privacy.js';
 import { Redactor } from '../store/redact.js';
 import type { AgentRunReport, WorkbenchTicket } from '../clients/workbench.js';
 import type { PullView } from '../clients/github-pulls.js';
@@ -307,8 +308,8 @@ test('BULLPEN-419: a start by the rule runs only when the claimed ticket still p
     await h.sup.whenIdle(guard.ok ? (guard.runId ?? '') : '');
     assert.equal(h.spawns.length > 0, runs, name);
     assert.equal(h.wbCalls.some((call) => call.method === 'release' && /no longer passes the rule/.test(String(call.args[2]))), !runs, name);
-    const logged = h.db.prepare("SELECT ticket FROM events WHERE kind = 'self_start'").all().map((row) => row['ticket']);
-    assert.deepEqual(logged, selfStart === true ? [TICKET_ID] : [], name);
+    const logged = listEvents(h.db, 0, 1000).filter((event) => event.kind === 'self_start').map((event) => publicEvent(event)).map((event) => [event?.ticket, event?.payload]);
+    assert.deepEqual(logged, selfStart === true ? [[TICKET_ID, { runId: guard.runId, autonomous: true }]] : [], `BULLPEN-694: the public log shows the start: ${name}`);
   }
 });
 
