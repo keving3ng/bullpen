@@ -401,7 +401,7 @@ async function fileReport(deps: AuditDeps, session: AuditSession, window: AuditW
     title,
     content: deps.redactor.redact(report.content),
   });
-  const needsReview = needsKevinsReview(kept.map(declaredDecision));
+  const needsReview = lessons.fresh.length > 0 || needsKevinsReview(kept.map(declaredDecision));
   await deps.workbench.submitDocument(doc.id, doc.version, doc.revision, { routine: !needsReview });
   applyLifecycle(deps.db, plan, doc.id);
   markLessonsReported(deps.db, lessons.fresh, deps.now());

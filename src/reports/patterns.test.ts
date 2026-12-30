@@ -259,7 +259,7 @@ test('BULLPEN-594: a secret that straddles the code size limit is redacted befor
   assert.ok(!(h.outputs[0] ?? '').includes(SECRET.slice(0, kept)));
 });
 
-test('BULLPEN-594: a report listing a newly proven lesson and no decision is published without review (BULLPEN-782), and the lesson stays unreported until the submit succeeds', async () => {
+test('BULLPEN-594: a report listing a newly proven lesson goes to Kevin for review (BULLPEN-833), and the lesson stays unreported until the submit succeeds', async () => {
   const h = harness([], '', ['overpour', 'jem']);
   const retros = ['overpour', 'jem'].map((project) => appendEvent(h.db, new Redactor(), { actor: 'coordinator', kind: 'retro', project, payload: { note: 'slow install' } }));
   h.db.prepare("UPDATE events SET ts = '2027-01-02T00:00:00.000Z' WHERE kind = 'retro'").run();
@@ -273,7 +273,8 @@ test('BULLPEN-594: a report listing a newly proven lesson and no decision is pub
   h.script.calls = [['submit_findings', { findings: [] }]];
   assert.equal(await h.run(), 'ok');
   assert.match(h.docs[1]?.content ?? '', /Installs are slow[\s\S]*## Your choices\n\n- \*\*Lesson 1:\*\* use it in your own words or drop it\?$/, 'BULLPEN-624');
-  assert.deepEqual(h.submitted, [['DOC-2', true]]);
+  assert.deepEqual(h.submitted, [['DOC-2', false]]);
+  assert.deepEqual(h.digested.filter((entry) => entry.includes('DOC-2')), []);
   assert.notEqual(reported(), null);
 });
 

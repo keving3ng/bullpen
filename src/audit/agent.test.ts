@@ -828,7 +828,7 @@ test('BULLPEN-270: the weekly report judges the sampled tests in the same audit,
   assert.equal(await h.audit(1, WEEKLY_AUDIT_SCOPE, [submit([])]), undefined, 'a duplicate weekly run files nothing');
 });
 
-test('BULLPEN-265, BULLPEN-782: the audit publishes a proven lesson once without review, and one from a single project only waits', async () => {
+test('BULLPEN-265, BULLPEN-833: the audit files a proven lesson once for Kevin, and one from a single project only waits', async () => {
   const s = setup();
   const retro = (project: string): number => appendEvent(s.db, s.redactor, { actor: 'retro', kind: 'retro', project, ticket: `${project}-1`, payload: { wrongOrMissing: 'no packages' } });
   const events = [retro('overpour'), retro('second')];
@@ -845,8 +845,8 @@ test('BULLPEN-265, BULLPEN-782: the audit publishes a proven lesson once without
     return { result, prompt };
   };
   assert.equal((await audit(events.slice(0, 1))).result, undefined);
-  assert.deepEqual((await audit(events)).result, { docId: 'DOC-1', findings: 0, review: false });
-  assert.deepEqual(wbCalls.at(-1), { method: 'submitDocument', args: ['DOC-1', 1, 1, { routine: true }] }, 'BULLPEN-782: a lesson alone does not hold the report for review');
+  assert.deepEqual((await audit(events)).result, { docId: 'DOC-1', findings: 0, review: true });
+  assert.deepEqual(wbCalls.at(-1), { method: 'submitDocument', args: ['DOC-1', 1, 1, { routine: false }] }, 'BULLPEN-833: a lesson asks Kevin to choose, so the report waits for review');
   const created = wbCalls.find((call) => call.method === 'createDocument')?.args[0] as Record<string, unknown>;
   assert.match(String(created['content']), /## Repeated lessons[\s\S]*- Lesson 1, seen in overpour, second: Packages are missing/);
   const again = await audit(events);
