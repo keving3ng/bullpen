@@ -56,9 +56,9 @@ function latestRequest(db: DatabaseSync, ticket: string): RequestRow | undefined
 
 export type FixProgress = 'none' | 'requested' | 'started';
 
-export function fixProgress(db: DatabaseSync, ticket: string, url: string): FixProgress {
+export function fixProgress(db: DatabaseSync, ticket: string): FixProgress {
   const request = db.prepare(`SELECT id FROM events WHERE kind = 'ticket_decision' AND ticket = ?
-    AND json_extract(payload, '$.source') = ? AND json_extract(payload, '$.url') = ? ORDER BY id LIMIT 1`).get(ticket, FIX_SOURCE, url);
+    AND json_extract(payload, '$.source') = ? ORDER BY id LIMIT 1`).get(ticket, FIX_SOURCE);
   if (request === undefined) return 'none';
   const started = db.prepare("SELECT 1 FROM events WHERE kind = 'run_start' AND ticket = ? AND id > ? LIMIT 1").get(ticket, Number(request['id']));
   return started === undefined ? 'requested' : 'started';

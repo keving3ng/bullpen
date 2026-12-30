@@ -136,7 +136,7 @@ release or carries a failed deploy is blocked as before, and so is one Workbench
 Gauntlet on a watched PR (BULLPEN-616, BULLPEN-617). Gauntlet's check run cannot be read with a fine-grained token, so
 the watch reads its comment on the ticket. A comment counts only when Workbench authenticated its author as
 `gauntlet`, it names this repository, PR number and current head commit, and it lists findings. Round 1 findings move
-the ticket to Ready for one fix run, once per PR, also across restarts; the ordinary starter starts it under the usual
+the ticket to Ready for one fix run, once per ticket even if that run opens another PR (BENCH-419), also across restarts; the ordinary starter starts it under the usual
 holds, approvals and limits, and its prompt tells it to continue the PR branch, with the findings fenced as untrusted.
 Round 2 findings block the ticket. A PR still open and unmerged 24 hours after its watch began blocks the ticket with
 owner `user`, and the watch ends; Bullpen merges nothing. A PR that cannot be checked for 24 hours (GitHub or the ticket's comments unreadable) is blocked the
@@ -1617,9 +1617,8 @@ Durable authority comes only from Kevin, and code enforces it (Ruling R17):
   creators. Either way it logs one `warn` event (`stage: workbench_auth_info`). The field names and
   endpoint are confirmed with bench-auth (BENCH-85, workbench 10f7a74).
   The same rule decides whether a `claude-mac` comment recording Kevin's answer stops Tess's question
-  (BULLPEN-457): it reads `actor_authenticated` and `created_at` on the comment event. That `actor_authenticated` name
-  is not confirmed with Workbench; while it is missing, a comment after the cutover counts as unauthenticated and
-  Tess asks again. A later comment with take-back words cancels the answer, whoever wrote it, except the fixed
+  (BULLPEN-457), except that signing in is not enough (BENCH-419): an agent's comment never counts as Kevin's
+  approval, so only one created before the cutover is believed and after it Tess asks again. A later comment with take-back words cancels the answer, whoever wrote it, except the fixed
   wording of Bullpen's own notes (BULLPEN-607, `src/triage/machine-notes.ts`): from a `bullpen` author, the
   inferred-ordering notes, the cancelled-blocker hand-back note and the close note's undo hint are not read as a
   take-back; any other text in such a comment still is.

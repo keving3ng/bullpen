@@ -597,12 +597,12 @@ test('Tess skips a held ticket (not counted as stuck) and triages it once the ho
 
 const CUTOVER = 1000;
 
-test('BULLPEN-457: a recorded answer stops Tess\'s question only when Workbench authenticated its author or it predates the cutover', async () => {
+test('BULLPEN-457, BENCH-419: a signed-in agent\'s comment after the cutover never stands in for Kevin\'s answer', async () => {
   const cases: [name: string, auth: Partial<WorkbenchComment>, cutover: AuthCutover, stopped: boolean][] = [
     ['spoofed after the cutover', { actorAuthenticated: false, createdAt: CUTOVER + 1 }, { since: CUTOVER }, false],
     ['no authentication field and no time', {}, { since: CUTOVER }, false],
     ['cutover unknown', { createdAt: CUTOVER - 1 }, UNKNOWN_CUTOVER, false],
-    ['authenticated', { actorAuthenticated: true, createdAt: CUTOVER + 1 }, { since: CUTOVER }, true],
+    ['signed-in agent', { actorAuthenticated: true, createdAt: CUTOVER + 1 }, { since: CUTOVER }, false],
     ['before the cutover', { createdAt: CUTOVER - 1 }, { since: CUTOVER }, true],
   ];
   for (const [name, auth, cutover, stopped] of cases) {

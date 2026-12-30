@@ -175,14 +175,14 @@ export class PrDelivery {
     if (findings === undefined) return undefined;
     const url = pullUrlOf(ref);
     if (findings.isLastRound) return { kind: 'failed', decision: lastRoundDecision(url) };
-    if (fixProgress(this.host.db, row.ticket, url) === 'started') return undefined;
+    if (fixProgress(this.host.db, row.ticket) === 'started') return undefined;
     return { kind: 'fix', decision: { kind: 'fix', request: fixRequestOf(url, pull.headRef, findings) } };
   }
 
   private async queueFix(row: PrWatchRow, state: TicketState, request: FixRequest): Promise<boolean> {
     const context = { project: row.project, ticket: row.ticket };
     const wb = this.host.workbench(coordinatorAgent(row.project, row.ticket));
-    if (fixProgress(this.host.db, row.ticket, request.url) === 'none') {
+    if (fixProgress(this.host.db, row.ticket) === 'none') {
       this.host.event('ticket_decision', { ...context, payload: { ticket: row.ticket, source: FIX_SOURCE, result: 'intent', ...request } });
     }
     try {
@@ -218,7 +218,7 @@ export class PrDelivery {
     if (merged.kind === 'fix' && waitsOnPull({ status: state.ticket.status, blocker: state.blocker }, row.pr_url)) {
       return this.queueFix(row, state, merged.request);
     }
-    if (merged.kind === 'fix' && state.ticket.status === READY_STATUS && fixProgress(this.host.db, row.ticket, merged.request.url) === 'requested') {
+    if (merged.kind === 'fix' && state.ticket.status === READY_STATUS && fixProgress(this.host.db, row.ticket) === 'requested') {
       this.host.endRow(row.run_id, REQUEUED_STATUS, 'requeued');
       return true;
     }

@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { WorkbenchComment } from '../clients/workbench.js';
+import { appendEvent } from '../store/events.js';
+import { Redactor } from '../store/redact.js';
 import { TICKET_ID, PR_URL, dispatchAndWait, patches, prHarness, pullView } from './supervisor-harness.test.js';
 import type { Harness } from './supervisor-harness.test.js';
 
@@ -36,6 +38,14 @@ test('BULLPEN-616: Gauntlet round 1 findings queue one fix run on the same branc
   await h.sup.recheckPullRequests();
   await h.restart().recheckPullRequests();
   assert.equal(queued(h), 1, 'the same findings never start a second run');
+});
+
+test('BENCH-419: a fix run that opened another pull request gets no second automatic fix', async () => {
+  const h = prHarness({ ticketComments: [findingsComment()] });
+  appendEvent(h.db, new Redactor(), { actor: 'bullpen', kind: 'ticket_decision', ticket: TICKET_ID, payload: { ticket: TICKET_ID, source: 'gauntlet_fix', url: 'https://github.com/keving3ng/overpour/pull/11' } });
+  await dispatchAndWait(h);
+  await h.sup.recheckPullRequests();
+  assert.equal(queued(h), 0);
 });
 
 test('BULLPEN-616: a fix run Workbench did not take is queued at the next check, once', async () => {

@@ -317,7 +317,7 @@ export async function runTriage(deps: TriageRunDeps): Promise<TriageRunSummary> 
   const workable = await withoutRecordedAnswers(
     deps, notStuck, triagedTicketIds(deps.db),
     (candidate) => hasExternalProvenance(candidate.ticket, cutover),
-    (comment) => creatorNameBelievable({ createdByAuthenticated: comment.actorAuthenticated, createdAt: comment.createdAt }, cutover),
+    (comment) => creatorNameBelievable({ createdByAuthenticated: false, createdAt: comment.createdAt }, cutover),
   );
   const batch = oldestBatch(workable, deps.batchSize ?? TRIAGE_BATCH_SIZE, new Set(deps.lowUrgencyProjects ?? []));
   const start: TriageRunSummary = { triaged: 0, skipped: 0, stuck: candidates.length - notStuck.length, stopped: false };
