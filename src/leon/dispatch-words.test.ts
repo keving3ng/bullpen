@@ -98,12 +98,13 @@ test('BULLPEN-798: a typed message refused by the start cap or a capability chec
 });
 
 test('BULLPEN-812: a start carrying a refusal in another language, script or sign is not his start, and Kevin is asked with a button', async () => {
-  const words = ['non', 'nein', 'nicht', 'não', 'nao', 'nie', 'nej', 'niet', 'nyet', 'arrête', 'ikke', 'nei', 'không', 'halt', 'hayır', 'no lo hagas'];
+  const words = ['non', 'nein', 'nicht', 'não', 'nao', 'nie', 'nej', 'niet', 'nyet', 'arrête', 'ikke', 'pas', 'inte', 'ei', 'nee', 'nu', 'pare', 'para', 'nei', 'không', 'halt', 'hayır', 'no lo hagas'];
   const signs = ['不要', 'やめて', 'нет', 'لا', '안돼', '❌', '🚫', '✋', '✋🏽', '🛑', '👎', '⛔', '⛔️', '✖️', '🙅‍♀️', '⚠️', '⏸️', '🔴', '☒'];
   for (const refusal of [...words, ...signs]) {
     const spaced = [`start POUR-1 ${refusal}`, `${refusal} start POUR-1`, `start it ${refusal}`, `POUR-1 go ${refusal}`];
     const unspaced = signs.includes(refusal) ? [`${refusal}start POUR-1`, `POUR-1 go${refusal}`, `start${refusal} POUR-1`, `start it${refusal}`] : [];
-    for (const text of [...spaced, ...unspaced]) {
+    const compounds = refusal === 'non' ? ['non-start POUR-1', 'start POUR-1 non-merci'] : [];
+    for (const text of [...spaced.filter((text) => !['pare', 'para'].includes(refusal) || text.endsWith(refusal)), ...unspaced, ...compounds]) {
       const notices: Notice[] = [];
       assert.equal(await cappedDispatch({ kind: 'kevin_telegram', messageId: 1, text }, { capped: false, description: '', notices }), 0, text);
       assert.deepEqual(notices.map((notice) => notice.buttons?.[0]?.label), ['Start POUR-1'], text);
