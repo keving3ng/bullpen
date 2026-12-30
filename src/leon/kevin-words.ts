@@ -142,8 +142,10 @@ export function mayBeClose(origin: TurnOrigin, ticket: string): boolean {
 
 export function speaksAgainstClose(origin: TurnOrigin, ticket: string): boolean {
   if (origin.kind !== 'kevin_telegram' || origin.tapped === true) return false;
-  if (!speaksAgainst(origin.text) && !asksOrQuotes(origin.text)) return false;
-  return CLOSE_VERB.test(origin.text) || ticketIds(origin.text).has(ticket.toUpperCase());
+  const named = ticketIds(origin.text);
+  const namesIt = named.has(ticket.toUpperCase());
+  if (speaksAgainst(origin.text)) return namesIt || named.size === 0 || CLOSE_VERB.test(origin.text);
+  return asksOrQuotes(origin.text) && (namesIt || CLOSE_VERB.test(origin.text));
 }
 
 const WORD_GRANTS: Partial<Record<WordAction, KevinAction>> = {

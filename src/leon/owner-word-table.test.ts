@@ -629,7 +629,7 @@ test('BULLPEN-795: a tap does only what the button showed, and a late delivery i
 
 test('BULLPEN-795: a message against closing closes no ticket of any status', async () => {
   const row = ROWS.find((each) => each.tool === 'update_ticket' && each.probe.includes('Ready ticket')) ?? assert.fail('row missing');
-  for (const text of ["don't cancel POUR-1", 'cancel POUR-1?', '"cancel POUR-1"', 'never cancel POUR-1', 'POUR-1 should not be cancelled', "shouldn't close POUR-1", 'shouldnt close POUR-1', 'no, keep POUR-1, do not close it']) {
+  for (const text of ["don't cancel POUR-1", 'cancel POUR-1?', '"cancel POUR-1"', 'never cancel POUR-1', 'POUR-1 should not be cancelled', "shouldn't close POUR-1", 'shouldnt close POUR-1', 'no, keep POUR-1, do not close it', "please don't", "don't do that", "don't get rid of it"]) {
     const b = bench();
     b.ticket.status = 'needs_spec';
     assert.equal(await performedBy(b, row, { text, messageId: 3 }), false, text);
