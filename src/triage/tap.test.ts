@@ -10,6 +10,10 @@ import { Redactor } from '../store/redact.js';
 import { EXTERNAL_UNAPPROVED_REASON, ticketFingerprint } from './approval.js';
 import { OPUS } from '../models.js';
 import { createTriageTapHandler, handleTriageTap } from './tap.js';
+import { createWorkbenchClient } from '../clients/workbench.js';
+import { NO_CUTOVER } from '../creator-auth.js';
+import { refuseUnapprovedExternalTicket } from './approval.js';
+import { enforceProvenance } from './provenance.js';
 import { startApprovedTicket } from './start-now.js';
 import type { ReadyCandidate } from '../scheduler/auto-dispatch.js';
 import type { ProjectConfig } from '../config.js';
@@ -258,5 +262,22 @@ test('BULLPEN-711: a tap or typed yes on a question waiting on Kevin sends what 
     const blocker = { cause: 'user_input', reason: PROVENANCE_QUESTION, resolutionOwner: 'user' };
     await handleTriageTap({ db, redactor: new Redactor(), workbench: fakeWorkbench(calls, db, { blocker }) }, { eventId: id, optionIndex: 1, messageId: 88, ...(typed === undefined ? {} : { typed }) });
     assert.deepEqual(calls.updates, [['POUR-4', 9, { ...READY_PATCH, off_kevin_list: { answer: { message_id: 88, words } } }]], words);
+  }
+});
+
+test("BENCH-440: an idea inbox ticket is asked about whatever its flags, and Kevin's tap approves it", async () => {
+  for (const external of [undefined, false]) {
+    const task = { id: 'POUR-6', project_id: 'pour', title: 'Made-up idea', status: 'blocked', version: 9, created_by: 'claude-mac', created_by_authenticated: true, source: { source: 'github', repository: 'keving3ng/workbench-intake', external } };
+    const fetch = (async (): Promise<Response> => new Response(JSON.stringify(task), { status: 200 })) as typeof globalThis.fetch;
+    const ticket = await createWorkbenchClient({ baseUrl: 'http://wb.test', agent: 'bullpen-leon', fetch }).getTicket('POUR-6');
+    const asked = enforceProvenance(ticket, { action: 'ready', fields: { acceptance: undefined, workType: undefined, addDependsOn: [] } }, NO_CUTOVER);
+    assert.equal(asked.action, 'blocked', String(external));
+    const { db, calls } = setup();
+    assert.notEqual(refuseUnapprovedExternalTicket(db, ticket, NO_CUTOVER, []), undefined, String(external));
+    const id = blockedEvent(db, 'POUR-6', PROVENANCE_QUESTION, PROVENANCE_OPTIONS, true);
+    const ready = { ...ticket, status: 'ready', version: 10 };
+    const workbench = { ...fakeWorkbench(calls, db), updateTicket: async (): Promise<WorkbenchTicket> => ready };
+    await handleTriageTap({ db, redactor: new Redactor(), workbench }, { eventId: id, optionIndex: 0 });
+    assert.equal(refuseUnapprovedExternalTicket(db, ready, NO_CUTOVER, []), undefined, String(external));
   }
 });

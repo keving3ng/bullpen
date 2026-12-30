@@ -2885,9 +2885,8 @@ to Ready, or blocks it with a question for Kevin when that would mean guessing. 
     Workbench `model_selection.implementation_model`; see "Coordinator model").
 - **Provenance rule (code, not the model):** a ticket whose content came from outside Kevin never
   goes to Ready through triage. A ticket has external provenance when its Workbench `source` has
-  `external: true`; or `source: "github"` from any repository other than Kevin's private intake repo
-  (`TRUSTED_GITHUB_INTAKE_REPOSITORIES = ['keving3ng/workbench-intake']` in
-  `src/clients/workbench.ts`; a GitHub source with no repository is external); or when its
+  `external: true`; or `source: "github"`, whatever the repository and flags, the idea inbox included
+  (BENCH-440: an inbox ticket that is already Ready waits until Kevin approves it); or when its
   `created_by` matches none of `TRUSTED_CREATOR_PATTERNS` (`src/triage/provenance.ts`): `human`,
   `claude-mac`, `mcp-*`, `codex-*`, `keg-*`, `bullpen-leon`, `bullpen-audit`, `bullpen-release`,
   `knowledge-import`, `project-discovery`; after Workbench's auth cutover a listed name counts only when
