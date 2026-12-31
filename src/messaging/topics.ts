@@ -186,7 +186,13 @@ const SAVED_NOT_APPROVED = 'Saved as a comment, not approved: tap to approve.';
 const TAP_NOT_SAVED = 'Not saved: I could not put your choice on the ticket. Tap again.';
 const REPLY_NOT_SAVED = 'Not saved: I could not put your answer on the ticket. Reply to this message with it again.';
 const NOT_SAVED_CLOSED = 'Not saved: I could not put your answer on the ticket, and that question is no longer open.';
+const ONLY_A_COMMENT = 'Your answer is on the ticket as a comment, but it is not recorded as your decision.';
 const NOT_PASSED_ON = 'Not saved: something went wrong before I could act on your choice. Tap again.';
+
+function savedLine(deps: Pick<GroupRouterDeps, 'db' | 'now'>, askEventId: number, saved: string): string {
+  const outcome = answerOutcome(deps.db, askEventId, deps.now());
+  return outcome.kind === 'saved' && !outcome.isDecision ? ONLY_A_COMMENT : saved;
+}
 
 async function saidNotDone(deps: Pick<GroupRouterDeps, 'db' | 'now' | 'notify'>, askEventId: number, topic: string, notSaved: string): Promise<boolean> {
   const outcome = answerOutcome(deps.db, askEventId, deps.now());
@@ -216,7 +222,7 @@ async function answerInTopic(deps: GroupRouterDeps, message: OwnerMessage, askEv
   }
   const reask = reaskAfterComment(deps.db, deps.redactor, askEventId, deps.now());
   if (reask === undefined) {
-    await deps.notify({ kind: 'command_reply', text: 'Got it: your answer is on the ticket.', topic: project });
+    await deps.notify({ kind: 'command_reply', text: savedLine(deps, askEventId, 'Got it: your answer is on the ticket.'), topic: project });
     return;
   }
   const buttons = askButtons(reask.eventId, reask.options).filter((_button, index) => reask.approving.includes(index));
@@ -334,6 +340,6 @@ export function createGroupTapHandler(deps: GroupTapDeps): (tap: OwnerButtonTap,
     }
     if (await saidNotDone(deps, askTap.eventId, topic, TAP_NOT_SAVED)) return;
     markAskTapped(deps.db, deps.redactor, askTap);
-    await deps.notify({ kind: 'command_reply', text: 'Got it: your choice is on the ticket.', topic });
+    await deps.notify({ kind: 'command_reply', text: savedLine(deps, askTap.eventId, 'Got it: your choice is on the ticket.'), topic });
   };
 }

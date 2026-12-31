@@ -829,8 +829,12 @@ When they differ (or Keg records none) it:
    given, each covering only its own ticket, and a ticket that is not trusted, or whose text is not, shows that a
    decision exists without its question. Comments and commit messages are never approvals. Text last
    edited by Bullpen or triage is withheld too, including a triage note and Kevin's Telegram answer that Bullpen folded
-   into the acceptance; his decision on such a ticket is listed with its question withheld and approves nothing. Bullpen records each of his Telegram
-   answers to a ticket question as a decision, and tells him when Workbench did not record one. Decisions that cannot
+   into the acceptance; his decision on such a ticket is listed with its question withheld and approves nothing. Bullpen records his Telegram
+   answer to a ticket question as a decision when it is clear: a tapped or typed option, a yes that can mean only one
+   choice, a closing order, a plain no, or, in a reply to the question in a project topic, a refusal in his own words
+   ("no, keep the guard"), cut at 200 characters. Any other reply in a topic (an unclear one, or one to a question whose
+   blocker has since changed) is at most a comment on the ticket, never a decision, and Bullpen's reply says so. He is
+   also told when Workbench did not record a decision (BULLPEN-793). Decisions that cannot
    be read are listed as unreadable, never as none. An
    untrusted ticket is named by id only, so its text never reaches the reviewer;
 4. checks autonomy again and mints a Keg credential with `workbench_task_id` = the anchor. In

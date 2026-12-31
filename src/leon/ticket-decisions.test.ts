@@ -173,6 +173,42 @@ test('BULLPEN-652: a topic reply that does not say which choice he means is neve
   }
 });
 
+test('BULLPEN-793: a refusal in his own words is recorded word for word as his decision; one that is unclear is not, and the note says so', async () => {
+  const cases: Array<[string, boolean]> = [
+    ['no, keep the guard', true],
+    ['No. Keep the guard', true],
+    ['BULLPEN-62: no, keep the guard', true],
+    ['nope - leave it alone', true],
+    ['no keep the guard', true],
+    ['no way', true],
+    ["don't remove the guard", true],
+    ['do not touch it', true],
+    ['never remove the guard', true],
+    ['not yet, the trial is still going', true],
+    ['no, keep the guard?', false],
+    ['no problem, go ahead', false],
+    ['no, no objections', false],
+    ['no objections', false],
+    ['no, go ahead', false],
+    ['no wait, yes', false],
+    ["no, that's fine", false],
+    ["don't wait, ship it", false],
+    ["don't mind", false],
+    ['never mind', false],
+    ['no, not sure', false],
+    ['nothing against it', false],
+  ];
+  for (const [text, expected] of cases) {
+    const { db, calls, deps } = setup();
+    const recorded: string[] = [];
+    deps.recordKevinDecision = async (_ticket, _what, outcome) => { recorded.push(outcome); return undefined; };
+    const note = await createTicketAnswerHandler(deps)({ text, askReply: { eventId: storeAsk(db) } }, KEVIN);
+    assert.deepEqual(recorded, expected ? [text] : [], text);
+    assert.deepEqual(calls.updates, [], text);
+    if (calls.comments.length > 0) assert.equal(/not recorded as Kevin's decision/.test(note ?? ''), !expected, text);
+  }
+});
+
 test('BULLPEN-652: an answer to a question whose blocker has since changed is not recorded as a decision', async () => {
   for (const [name, index] of [['yes', 0], ['not yet', 2]] as const) {
     const { db, deps } = setup();

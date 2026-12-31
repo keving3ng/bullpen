@@ -357,6 +357,29 @@ test('BULLPEN-361: a topic reply saved only as a comment says so in one line, wi
   assert.equal(t.updates[0]?.[1]['status'], 'ready');
 });
 
+test('BULLPEN-793: a topic answer kept only as a comment is never confirmed as if it were his decision', async () => {
+  const comment = 'Your answer is on the ticket as a comment, but it is not recorded as your decision.';
+  const cases: Array<[string, string, string | undefined]> = [
+    ['paint it red', comment, undefined],
+    ['no, keep the guard', 'Got it: your answer is on the ticket.', undefined],
+    ['no, keep the guard', comment, 'The build host is down'],
+  ];
+  for (const [text, expected, blocker] of cases) {
+    const failures: { blocker?: string } = {};
+    const t = await setup(true, failures);
+    await t.ask(undefined, ['Not yet', 'Keep blocked']);
+    if (blocker !== undefined) failures.blocker = blocker;
+    await t.routeGroup({ text, messageId: 80, group: { ...PLACE, replyTo: 902 } });
+    assert.equal(t.sent.at(-1)?.text, expected, `${text} ${blocker ?? ''}`);
+  }
+  const failures: { blocker?: string } = {};
+  const t = await setup(true, failures);
+  await t.ask(undefined, ['Not yet', 'Keep blocked']);
+  failures.blocker = 'The build host is down';
+  await t.tapInGroup({ data: t.sent.at(-1)?.opts.buttons?.[0]?.data ?? '', messageId: 902 }, PLACE);
+  assert.equal(t.sent.at(-1)?.text, comment, 'a tap on a question whose blocker changed');
+});
+
 test('BULLPEN-361: when the saved-as-comment notice does not reach Kevin, its question is closed again', async () => {
   const failures = { nextSendFails: false };
   const t = await setup(true, failures);

@@ -276,6 +276,7 @@ interface Applied {
   foldedFingerprint?: string;
   note?: string;
   unrecorded?: string | undefined;
+  isDecision?: boolean;
 }
 
 function recordDecision(deps: TicketDecisionDeps, answer: TicketAnswer, applied: Applied): void {
@@ -286,7 +287,7 @@ function recordDecision(deps: TicketDecisionDeps, answer: TicketAnswer, applied:
     payload: {
       askEventId: answer.ask.eventId, ticket: answer.ask.ticket, source: answer.source, question: answer.ask.question,
       answer: answer.answer, result: applied.result, reason: applied.reason ?? null,
-      foldedFingerprint: applied.foldedFingerprint ?? null,
+      foldedFingerprint: applied.foldedFingerprint ?? null, isDecision: applied.isDecision ?? true,
     },
   });
 }
@@ -351,9 +352,20 @@ async function holdElsewhere(deps: TicketDecisionDeps, ticket: string, answer: T
 const MAX_RECORDED_QUESTION = 500;
 const MAX_RECORDED_CHOICES = 300;
 
-function isDecision({ ask, answer }: TicketAnswer): boolean {
-  return clearlyAnswers(ask, answer, yesMeansOne(ask));
+const REFUSAL_OPENING = /^(?:(?:no|nope|nah)(?:\s*[,;:.!\-–—]|\s+(?:way|thanks|thank you|don['’]?t|do not|not|keep|leave)\b)|(?:never|don['’]?t|do not|not now|not yet|hold off)\b)/i;
+const REFUSAL_UNDONE = /\b(?:no|any) (?:problems?|objections?|worries|concerns?|issues?|idea)\b|\b(?:never\s?mind|not sure|unsure|maybe)\b|\b(?:don['’]?t|do not) (?:know|care|mind|worry|wait|hold|stop|pause|delay)\b/i;
+
+function refusesInHisWords(words: string): boolean {
+  const said = normalize(words);
+  if (words.includes('?') || !REFUSAL_OPENING.test(said) || REFUSAL_UNDONE.test(said)) return false;
+  return !said.split(/[,;:.!–—]+|\s-+\s|\b(?:but|and|then)\b/).some((part) => isGoAhead(part));
 }
+
+function isDecision({ ask, answer }: TicketAnswer): boolean {
+  return clearlyAnswers(ask, answer, yesMeansOne(ask)) || refusesInHisWords(withoutTicket(answer, ask.ticket));
+}
+
+const NOT_A_DECISION = "It is not recorded as Kevin's decision, so the release review will not count it.";
 
 function recordedQuestion({ question, options, recommended }: TicketAsk): string {
   const offered = options.length === 0 ? '' : ` Offered: ${options.map((option) => `"${option}"`).join(', ')}.`;
@@ -369,9 +381,11 @@ async function writeAnswer(deps: TicketDecisionDeps, answer: TicketAnswer, said:
   if (!deps.projects.some((project) => project.workbenchProject === state.ticket.projectId)) {
     return { result: 'refused', reason: 'the ticket is not in a managed project' };
   }
-  if (!sameBlocker(state, answer.ask.blockerReason, deps.redactor)) return resolveAnswer(deps, state, answer, said);
+  if (!sameBlocker(state, answer.ask.blockerReason, deps.redactor) || !isDecision(answer)) {
+    return { ...await resolveAnswer(deps, state, answer, said), unrecorded: NOT_A_DECISION, isDecision: false };
+  }
   const closes = answer.resolves && answer.closes !== undefined && answerRefusal(state, answer, deps) === undefined;
-  const record = async (): Promise<string | undefined> => (isDecision(answer) ? deps.recordKevinDecision?.(state.ticket.id, recordedQuestion(answer.ask), answer.answer, closes) : undefined);
+  const record = async (): Promise<string | undefined> => deps.recordKevinDecision?.(state.ticket.id, recordedQuestion(answer.ask), answer.answer, closes);
   if (closes) {
     const unrecorded = await record();
     return { ...await resolveAnswer(deps, state, answer, said), unrecorded };
@@ -657,19 +671,19 @@ export function withdrawUnsentAsk(db: DatabaseSync, redactor: Redactor, askEvent
 }
 
 function latestDecision(db: DatabaseSync, askEventId: number): Record<string, unknown> | undefined {
-  return db.prepare("SELECT json_extract(payload, '$.result') AS result, json_extract(payload, '$.reason') AS reason FROM events WHERE kind = 'ticket_decision' AND json_extract(payload, '$.askEventId') = ? ORDER BY id DESC LIMIT 1").get(askEventId);
+  return db.prepare("SELECT json_extract(payload, '$.result') AS result, json_extract(payload, '$.reason') AS reason, json_extract(payload, '$.isDecision') AS isDecision FROM events WHERE kind = 'ticket_decision' AND json_extract(payload, '$.askEventId') = ? ORDER BY id DESC LIMIT 1").get(askEventId);
 }
 
 function latestDecisionResult(db: DatabaseSync, askEventId: number): unknown {
   return latestDecision(db, askEventId)?.['result'];
 }
 
-export type AnswerOutcome = { kind: 'saved' } | { kind: 'refused'; why: string } | { kind: 'not_saved'; options: readonly string[] | undefined };
+export type AnswerOutcome = { kind: 'saved'; isDecision: boolean } | { kind: 'refused'; why: string } | { kind: 'not_saved'; options: readonly string[] | undefined };
 
 export function answerOutcome(db: DatabaseSync, askEventId: number, now: Date): AnswerOutcome {
   const decision = latestDecision(db, askEventId);
   if (decision === undefined) return { kind: 'not_saved', options: isStillOpen(db, askEventId, now) ? storedTicketAsk(db, askEventId)?.options : undefined };
-  return decision['result'] === 'refused' ? { kind: 'refused', why: String(decision['reason'] ?? 'Bullpen refused it') } : { kind: 'saved' };
+  return decision['result'] === 'refused' ? { kind: 'refused', why: String(decision['reason'] ?? 'Bullpen refused it') } : { kind: 'saved', isDecision: decision['isDecision'] !== 0 };
 }
 
 export function isPlainYes(text: string): boolean {
