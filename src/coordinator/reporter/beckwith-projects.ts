@@ -24,7 +24,7 @@ const BULLPEN_GUARD_PATHS: readonly string[] = [
   'src/usage/live-limits.ts', 'src/live-override-command.ts', 'src/store/live-overrides.ts',
 ];
 
-const JONAS_DEPLOY_PATHS: readonly string[] = ['**/scripts/**', '**/deploy/**', '**/Makefile', '**/*.sh', '**/bin/**', '**/tools/**', '**/ops/**'];
+const JONAS_DEPLOY_PATHS: readonly string[] = ['**/scripts/**', '**/deploy/**', '**/Makefile', '**/makefile', '**/GNUmakefile', '**/*.mk', '**/justfile', '**/Taskfile.yml', '**/Taskfile.yaml', '**/*.sh', '**/bin/**', '**/tools/**', '**/ops/**'];
 const COMMAND_WORD_BREAK = /[\s;&|()<>"'=]+/;
 const CURRENT_DIR_PREFIX = /^(\.\/)+/;
 
@@ -33,7 +33,7 @@ function isNameablePath(word: string): boolean {
 }
 
 function commandFilesOf(command: readonly string[]): string[] {
-  return command.flatMap((argument) => argument.split(COMMAND_WORD_BREAK)).map((word) => word.replace(CURRENT_DIR_PREFIX, '')).filter(isNameablePath);
+  return command.flatMap((argument) => argument.split(COMMAND_WORD_BREAK)).map((word) => word.replace(CURRENT_DIR_PREFIX, '')).filter(isNameablePath).flatMap((word) => [word, `${word}/**`]);
 }
 
 export function deploysAfterBeckwithPush(project: ProjectConfig): boolean {

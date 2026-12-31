@@ -1556,7 +1556,7 @@ to review with the commit to deploy by hand. A ticket is not sent to beckwith fo
 may not deploy it, while it had a deploy scheduled in the last 24 hours, or, however long ago, while its push to main has
 no run on Jonas that finished after it; no ticket with an open deploy is sent there for anything. Because the deploy runs
 on Jonas, beckwith commits to these projects may also not change `scripts`, `deploy`, `bin`, `tools` or `ops` folders,
-`Makefile` or `*.sh` files at any depth, or any repository path named in the deploy command. A file the command reaches
+make, just or Task files, `*.mk` or `*.sh` files at any depth, or any repository path named in the deploy command. A file the command reaches
 indirectly is not covered.
 
 A coding run on beckwith is marked
