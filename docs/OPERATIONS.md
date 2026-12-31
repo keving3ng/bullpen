@@ -1689,7 +1689,7 @@ Durable authority comes only from Kevin, and code enforces it (Ruling R17):
   Nothing is recorded and the question stays open. A question with no listed choices still takes a yes.
   While a ticket has an open question (Leon's or Tess's), a typed message allows no start, queue or release of it unless it
   is recorded as picking, for that ticket, a choice that goes ahead on the one open question about it. Any other wording,
-  including a yes that records no choice, leaves it unanswered. A plain order naming the ticket allows only what it orders:
+  including a yes that records no choice, leaves it unanswered. A plain order naming the ticket, alone or in a list ("queue POUR-5 and POUR-6"), allows only what it orders:
   "start", "run" or "dispatch" a start, "queue" a queue, "release", "unblock" or "release the hold on" a release. A question
   stays open for seven days until it is decided, tapped, answered by typing one of its choices, withdrawn or its series is
   finished. A yes counts only when exactly one choice both goes ahead and resolves. A question about one blocked

@@ -2373,6 +2373,16 @@ test('BULLPEN-693: an order permits only what it orders, a recorded answer must 
     ['a later question that only mentions the ticket unlocks nothing', [[BOUND_ASK, true], [QUEUE_ASK, true]], 'yes', false, []],
     ['one answer does not settle two questions offering the same choice', [[QUEUE_ASK, true], [QUEUE_ASK, true]], 'yes', false, []],
     ['a series is never a yes', [[SERIES_ASK, true]], 'yes POUR-1', false, []],
+    ['BULLPEN-792: an order to queue two tickets', [[APPROVING_ASK, true]], 'queue POUR-2 and POUR-1', false, ['queue']],
+    ['BULLPEN-792: two tickets added to the queue', [[QUEUE_ASK, true]], 'add POUR-1 and POUR-2 to the queue', false, ['queue']],
+    ['BULLPEN-792: an order to start three tickets', [[BOUND_ASK, true]], 'please start POUR-1, POUR-2, and POUR-3 now', false, ['start']],
+    ['BULLPEN-792: an order to release two tickets', [[BOUND_ASK, true]], 'release the hold on POUR-1 & POUR-2', false, ['release']],
+    ['BULLPEN-792: an order for other tickets', [[BOUND_ASK, true]], 'queue POUR-2 and POUR-3', false, []],
+    ['BULLPEN-792: a choice between tickets', [[BOUND_ASK, true]], 'queue POUR-1 or POUR-2', false, []],
+    ['BULLPEN-792: a different order for each ticket', [[BOUND_ASK, true]], 'queue POUR-2 and start POUR-1', false, []],
+    ['BULLPEN-792: an order that spares one ticket', [[BOUND_ASK, true]], 'queue POUR-2 and not POUR-1', false, []],
+    ['BULLPEN-792: a question about two tickets', [[BOUND_ASK, true]], 'queue POUR-1 and POUR-2?', false, []],
+    ['BULLPEN-792: a forwarded order naming two tickets', [[BOUND_ASK, true]], 'queue POUR-1 and POUR-2', true, []],
     ['a forwarded order', [[APPROVING_ASK, true]], 'start POUR-1', true, []],
     ['a forwarded yes', [[APPROVING_ASK, true]], 'yes POUR-1', true, []],
   ];
@@ -2459,6 +2469,7 @@ test('BULLPEN-693: a plain release order releases past a typed Not yet or anothe
     [ORDER_ASK, undefined, 'unblock POUR-1', true],
     [ORDER_ASK, undefined, 'POUR-1: accept it as is', false],
     [ORDER_ASK, undefined, 'release the hold on POUR-1', false],
+    [ORDER_ASK, undefined, 'release POUR-1 and POUR-2', false],
   ];
   for (const [ask, first, text, released] of cases) {
     const h = blockedHarness();

@@ -60,6 +60,7 @@ const ORDERS: ReadonlyArray<readonly [OrderedAction, readonly string[]]> = [
   ['queue', [`queue ${ID_TOKEN}`, `add ${ID_TOKEN} to (?:the )?queue`]],
   ['release', [`(?:release|unblock) ${ID_TOKEN}`, `(?:release|lift) (?:the )?hold on ${ID_TOKEN}`]],
 ];
+const ID_LIST = new RegExp(`${ID_TOKEN}(?: (?:and |& )?${ID_TOKEN})+`, 'g');
 const TRAILING_START = new RegExp(`^${ID_TOKEN}:? (?:start|run)(?: it)?${NOW}${USAGE}$`);
 
 const RELEASE_ORDER = new RegExp(`^${LEAD}(?:release|unblock) ${ID_TOKEN}${NOW}$`);
@@ -101,9 +102,8 @@ export function startCarriesRefusal(origin: TurnOrigin, ticket: string): boolean
 
 export function explicitOrder(said: string, ticket: string): OrderedAction | undefined {
   if (OPENS_AS_QUOTE.test(said) || said.includes('?') || negatesOrDefers(said)) return undefined;
-  const ids = ticketIds(said);
-  if (ids.size !== 1 || !ids.has(ticket.toUpperCase())) return undefined;
-  const words = plain(said.replace(TICKET_ID, ID_TOKEN));
+  if (!ticketIds(said).has(ticket.toUpperCase())) return undefined;
+  const words = idsAsTokens(said).replace(ID_LIST, ID_TOKEN);
   if (TRAILING_START.test(words)) return 'start';
   return ORDERS.find(([, forms]) => new RegExp(`^${LEAD}(?:${forms.join('|')})${NOW}${USAGE}${NOW}$`).test(words))?.[0];
 }
