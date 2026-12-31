@@ -63,7 +63,7 @@ test('the reader sends the token only as a Bearer header to api.github.com and n
   assert.deepEqual(requests, [{ url: 'https://api.github.com/repos/keving3ng/jonas-config/pulls/3', auth: 'Bearer tok-value' }]);
 });
 
-test('directMainCommits walks first parents from head to base and names commits not merged from a PR into main', async () => {
+test('BULLPEN-790: directMainCommits walks first parents from head to base, past commits whose file list GitHub pages, and names commits not merged from a PR into main', async () => {
   const [base, viaPr, direct] = ['a'.repeat(40), 'b'.repeat(40), 'c'.repeat(40)];
   const parents: Record<string, string> = { [direct]: viaPr, [viaPr]: base };
   const fakeFetch = (async (url: string) => {
@@ -73,7 +73,8 @@ test('directMainCommits walks first parents from head to base and names commits 
       const pulls = sha === viaPr ? [{ merged_at: '2026-12-05T00:00:00Z', merge_commit_sha: viaPr, base: { ref: 'main' } }] : [];
       return Response.json(pulls);
     }
-    return Response.json({ parents: [{ sha: parents[sha] }] });
+    const headers: Record<string, string> = url.includes('/git/commits/') ? {} : { link: `<${url}?page=2>; rel="next"` };
+    return Response.json({ parents: [{ sha: parents[sha] }] }, { headers });
   }) as unknown as typeof fetch;
   const reader = createGitHubPullReader({ fetch: fakeFetch });
   const slug = { owner: 'keving3ng', repo: 'jonas-config' };

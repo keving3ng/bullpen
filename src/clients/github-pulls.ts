@@ -186,9 +186,9 @@ export function createGitHubPullReader(options: GitHubPullReaderOptions): GitHub
       for (let steps = 0; sha !== base; steps += 1) {
         if (sha === undefined || steps >= MAX_MAIN_WALK) throw new Error(`main's history from ${head} does not reach ${base} within ${MAX_MAIN_WALK} commits`);
         if (!SHA_PATTERN.test(sha)) throw new Error('GitHub returned a parent that is not a commit id');
-        const path = `/repos/${slugText(slug)}/commits/${sha}`;
-        if (!isPullMergeCommit(await allItems(request, `${path}/pulls`), sha)) direct.push(sha);
-        sha = firstParentOf(await getOne(request, path));
+        const repo = `/repos/${slugText(slug)}`;
+        if (!isPullMergeCommit(await allItems(request, `${repo}/commits/${sha}/pulls`), sha)) direct.push(sha);
+        sha = firstParentOf(await getOne(request, `${repo}/git/commits/${sha}`));
       }
       return direct;
     },
