@@ -23,8 +23,10 @@ history lint prints "allowance not compared: no history"; `npm run test:all` set
 On macOS a few tests (the dependency snapshot, the screenshot reader, the repo doc reader) are skipped because they need
 `/proc` or GNU tools that production Linux has. Each skip prints its reason. Mark such a test with
 `linuxOnly('<reason>')` from `src/linux-only.ts`; any other skip fails the run, and on Linux every skip does. Run
-`npm run test:linux` (the Dockerfile test stages, Linux) for the full result: it runs the suite as root and again as a
-normal user, as the release does, so a test that needs root must handle running without it. Follow these rules when you add or change tests (BULLPEN-68):
+`npm run test:linux` (the Dockerfile test stages, Linux) for the full result: it runs the suite as a normal user, as the
+release does, then the files in `scripts/root-tests.json` again as root, as production runs (BULLPEN-829). A test that
+needs root must handle running without it, and `check-tests` fails when a test that asks which user it runs as is not in
+that file. Follow these rules when you add or change tests (BULLPEN-68):
 
 - **Test behaviour through public interfaces**, not internals. Assert what a caller or Kevin sees (results, events,
   Workbench calls, messages), not which private helper ran.

@@ -9,7 +9,7 @@
   "scripts": {
     "build": "tsc && tsc -p web/tsconfig.json && node scripts/build-web.mjs",
     "test:affected": "node scripts/test-affected.mjs",
-    "test:linux": "docker build --target test-user -t bullpen-test-linux .",
+    "test:linux": "docker build --target test-root -t bullpen-test-linux .",
     "test": "node -e \"if (process.platform === 'darwin') console.log('On macOS the Linux-only tests are skipped: run npm run test:linux for the full result.')\" && node scripts/check-tests.mjs && npm run lint && npm run knip && node scripts/compile.mjs && node --disable-warning=ExperimentalWarning scripts/run-tests.mjs 'dist/**/*.test.js'",
     "test:all": "lockf -k /tmp/claude-heavy-1.lock lockf -k /tmp/claude-heavy-2.lock nice -n 10 node scripts/test-all.mjs",
     "start": "node --disable-warning=ExperimentalWarning dist/main.js",

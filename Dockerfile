@@ -21,12 +21,13 @@ COPY web ./web
 COPY scripts ./scripts
 COPY test ./test
 COPY config ./config
-RUN npm test
-
-FROM test AS test-user
 RUN chown -R node:node /src
 USER node
 RUN npm test
+
+FROM test AS test-root
+USER root
+RUN node scripts/run-root-tests.mjs
 RUN touch /tmp/tests-passed
 
 FROM node:24-bookworm-slim
@@ -64,7 +65,7 @@ RUN groupadd -g 1009 coordrel \
  && useradd -u 1009 -g 1009 -M -d /nonexistent -s /usr/sbin/nologin coordrel
 
 WORKDIR /app
-COPY --from=test-user /tmp/tests-passed /tmp/tests-passed
+COPY --from=test-root /tmp/tests-passed /tmp/tests-passed
 COPY --from=build /src/package.json /src/package-lock.json ./
 COPY --from=build /src/node_modules ./node_modules
 COPY --from=build /src/dist ./dist

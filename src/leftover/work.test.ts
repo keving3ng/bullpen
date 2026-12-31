@@ -57,7 +57,7 @@ fi
 
 function lacksRoot(t: TestContext): boolean {
   if (process.getuid?.() === 0) return false;
-  t.diagnostic('needs root to switch users: the Docker test stage runs it, a release test run as the coordinator cannot');
+  t.diagnostic('needs root to switch users: the Docker test-root stage runs it, a release test run as the coordinator cannot');
   return true;
 }
 

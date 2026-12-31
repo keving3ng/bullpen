@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { selectTests } from './affected-tests.mjs';
+import { builtPath } from './built-path.mjs';
 
 const BASE_BRANCH = 'origin/main';
 const STILL_TO_RUN = 'Full lint, knip and tests still run with npm test: run it before pushing.';
@@ -28,11 +29,6 @@ function run(command, args) {
   if (result.status === 0) return;
   if (result.error) console.error(`test:affected: could not run ${command}: ${result.error.message}`);
   process.exit(result.status ?? 1);
-}
-
-function builtPath(test) {
-  const built = test.replace(/\.ts$/u, '.js');
-  return built.startsWith('web/') ? built.replace(/^web\//u, 'dist/web-test/') : built.replace(/^src\//u, 'dist/');
 }
 
 function runSelected(changes, tests) {

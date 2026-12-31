@@ -88,7 +88,7 @@ function isRunning(pid: number): boolean {
 
 test('BULLPEN-717: what a slot user left running or in shared temp folders is gone before its next run, and again when that run ends', linuxOnly('needs real users and /proc'), async (t) => {
   if (process.getuid?.() !== 0) {
-    t.diagnostic('needs root to switch users: the Docker test stage runs it, a release test run as the coordinator cannot');
+    t.diagnostic('needs root to switch users: the Docker test-root stage runs it, a release test run as the coordinator cannot');
     return;
   }
   const gate = runGate(t);
@@ -117,7 +117,7 @@ test('BULLPEN-717: what a slot user left running or in shared temp folders is go
 
 test('BULLPEN-717: temporary files arranged to jam the cleanup are still removed, and symlinks are not followed', linuxOnly('needs real users'), async (t) => {
   if (process.getuid?.() !== 0) {
-    t.diagnostic('needs root to switch users: the Docker test stage runs it, a release test run as the coordinator cannot');
+    t.diagnostic('needs root to switch users: the Docker test-root stage runs it, a release test run as the coordinator cannot');
     return;
   }
   const h = rootHarness();
@@ -143,7 +143,7 @@ test('BULLPEN-717: temporary files arranged to jam the cleanup are still removed
 
 test('BULLPEN-717: at boot the coordinator user’s earlier memory notes become readable and writable by the group', linuxOnly('needs real users'), async (t) => {
   if (process.getuid?.() !== 0) {
-    t.diagnostic('needs root to switch users: the Docker test stage runs it, a release test run as the coordinator cannot');
+    t.diagnostic('needs root to switch users: the Docker test-root stage runs it, a release test run as the coordinator cannot');
     return;
   }
   const h = rootHarness();
@@ -156,7 +156,7 @@ test('BULLPEN-717: at boot the coordinator user’s earlier memory notes become 
 
 test('BULLPEN-717: a work folder kept at run end, or found before a run, ends up root-owned and closed', linuxOnly('needs real users'), async (t) => {
   if (process.getuid?.() !== 0) {
-    t.diagnostic('needs root to switch users: the Docker test stage runs it, a release test run as the coordinator cannot');
+    t.diagnostic('needs root to switch users: the Docker test-root stage runs it, a release test run as the coordinator cannot');
     return;
   }
   const cases: [string, Partial<Parameters<typeof makeHarness>[0]>, boolean][] = [
@@ -178,7 +178,7 @@ test('BULLPEN-717: a work folder kept at run end, or found before a run, ends up
 
 test('BULLPEN-717: one slot run cannot reach another’s files or environment, and both can read and edit shared memory once it ends', linuxOnly('needs real users and /proc'), async (t) => {
   if (process.getuid?.() !== 0) {
-    t.diagnostic('needs root to switch users: the Docker test stage runs it, a release test run as the coordinator cannot');
+    t.diagnostic('needs root to switch users: the Docker test-root stage runs it, a release test run as the coordinator cannot');
     return;
   }
   const gate = runGate(t);

@@ -1,0 +1,22 @@
+[
+  "src/app.test.ts",
+  "src/coordinator/dep-cache.test.ts",
+  "src/coordinator/live-check.test.ts",
+  "src/coordinator/reporter/beckwith-coding.test.ts",
+  "src/coordinator/reporter/job-user.test.ts",
+  "src/coordinator/resource-guard-proc.linux.test.ts",
+  "src/coordinator/slot-isolation.test.ts",
+  "src/coordinator/slots.test.ts",
+  "src/coordinator/supervisor-slots.test.ts",
+  "src/fs-ops.test.ts",
+  "src/healing/restartable-loop.test.ts",
+  "src/isolation.test.ts",
+  "src/leftover/leftover.test.ts",
+  "src/leftover/users.test.ts",
+  "src/leftover/work.test.ts",
+  "src/leon/tools-memory.test.ts",
+  "src/release/live-deploy-attest.test.ts",
+  "src/release/live-deploy-fixture.test.ts",
+  "src/release/live-deploy.test.ts",
+  "src/release/test-user-sweep.test.ts"
+]
