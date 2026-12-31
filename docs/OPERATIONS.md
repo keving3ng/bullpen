@@ -768,6 +768,10 @@ Leon may also close any managed ticket with `update_ticket` (status `done` or `c
 security one; editing protected tickets stays refused. Every close is a `ticket_closed` event and a ticket comment,
 and `reopen_ticket` (Kevin's typed message naming the ticket) puts the previous status, blocker and result back; only blocked, ready and needs_spec tickets can be closed, so every close can be undone. Reopening does not re-block
 tickets that the close had released.
+A Ready ticket is closed on a typed message only when the message asks to close that ticket; "start POUR-1" or "POUR-1 looks
+good" does not. When Kevin's word is missing Leon sends one go-ahead button. While it is unanswered, or after he taps
+"Leave it", the same question is not sent again for 7 days, unless he names the ticket again himself more than 30
+minutes later. A button that did not reach him does not count as asked: Leon is told so and may send it again (BULLPEN-805).
 A bare "Cancel" stays a hold answer: it may mean "don't do the proposed thing", not "cancel the ticket".
 Leon's `release_blocked_ticket` (Kevin's plain-chat "accept it as is") moves a blocked ticket to Ready only when the
 quoted words are themselves a yes ("accept it as is", "go ahead", "release it", "it's fine") and his message has no

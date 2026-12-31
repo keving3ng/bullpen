@@ -12,7 +12,9 @@ import { realFsOps } from '../fs-ops.js';
 import { leonAreaFor } from '../memory/areas.js';
 import { placeHold } from '../holds.js';
 import { buttonTapText, parseAskTap, recordAskTap } from '../messaging/ask-buttons.js';
+import { createNotifier } from '../messaging/notifier.js';
 import type { Notice } from '../messaging/notifier.js';
+import { SendFailure } from '../messaging/send-failure.js';
 import { createOwnerMessageRouter } from '../owner-router.js';
 import type { OwnerMessageRouterDeps } from '../owner-router.js';
 import { listUnackedBotProposals } from '../store/bot-proposals.js';
@@ -644,4 +646,113 @@ test('BULLPEN-795: an old go-ahead button brings up a fresh one', async () => {
   assert.equal(await performedBy(b, row, tapOf(b, notice)), false);
   const fresh = buttonsSince(b, before)[0] ?? assert.fail('no fresh button');
   assert.equal(await performedBy(b, row, tapOf(b, fresh)), true);
+});
+
+function readyCloseRow(): Row {
+  return ROWS.find((each) => each.tool === 'update_ticket' && each.probe.includes('Ready ticket')) ?? assert.fail('row missing');
+}
+
+async function repliedIn(b: Bench, row: Row, origin: TurnOrigin): Promise<string> {
+  b.turn.begin(origin);
+  const reply = await call(b, row.tool, row.args);
+  b.turn.end();
+  return reply;
+}
+
+const DAY_MS = 24 * 60 * 60_000;
+const SYSTEM_TURN: TurnOrigin = { kind: 'system' };
+
+async function repeatsAfter(isLeft: boolean, ageMs: number): Promise<void> {
+  const row = readyCloseRow();
+  const name = `${isLeft ? 'Leave it' : 'unanswered'} after ${ageMs} ms`;
+  const { b, notice } = await refusedOnce(row, 'system');
+  if (isLeft) recordAskTap(b.db, b.deps.redactor, notice.buttons?.[1]?.data ?? assert.fail('no Leave it button'));
+  age(b, ageMs);
+  const before = b.notices.length;
+  const unrelated = await originOf(b, { text: 'how is it going', messageId: 4 });
+  for (const origin of [SYSTEM_TURN, unrelated]) {
+    assert.match(await repliedIn(b, row, origin), isLeft ? /tapped "Leave it"/ : /Kevin has a "Cancel POUR-1" button/, name);
+  }
+  assert.equal(buttonsSince(b, before).length, 0, name);
+  await repliedIn(b, row, await originOf(b, { text: 'should we cancel POUR-1?', messageId: 5 }));
+  assert.equal(buttonsSince(b, before).length, 1, `${name}: he raised it himself`);
+}
+
+test('BULLPEN-805: an unanswered go-ahead button or a "Leave it" stops a repeat for days, until Kevin names the ticket again', async () => {
+  const cases: readonly [boolean, number][] = [[false, STALE_OFFER_AGE_MS], [false, 2 * DAY_MS], [true, STALE_OFFER_AGE_MS], [true, 2 * DAY_MS]];
+  for (const [isLeft, ageMs] of cases) await repeatsAfter(isLeft, ageMs);
+});
+
+function withRealNotifier(b: Bench, send: () => Promise<readonly number[]>, isQueueing: boolean): string[] {
+  const shown: string[] = [];
+  const notifier = createNotifier({
+    db: b.db, redactor: b.deps.redactor, tz: 'America/Toronto', now: () => new Date(), decisionQueue: isQueueing, newsletter: isQueueing,
+    send: async (text) => {
+      const ids = await send();
+      shown.push(text);
+      return ids;
+    },
+  });
+  b.deps.notify = async (notice) => {
+    b.notices.push(notice);
+    return notifier.notify(notice);
+  };
+  return shown;
+}
+
+test('BULLPEN-805: Leon is told when the go-ahead button did not reach Kevin, and the next refusal sends it again', async () => {
+  const row = readyCloseRow();
+  const b = bench();
+  let isBroken = true;
+  withRealNotifier(b, async () => (isBroken ? Promise.reject(new Error('Telegram said no')) : [7]), false);
+  const failed = await repliedIn(b, row, SYSTEM_TURN);
+  assert.match(failed, /did not reach Kevin/);
+  assert.doesNotMatch(failed, /Kevin has a|do not ask him again/);
+  assert.equal(b.db.prepare("SELECT COUNT(*) AS n FROM events WHERE kind = 'error' AND json_extract(payload, '$.message') = 'Telegram said no'").get()?.['n'], 1);
+  isBroken = false;
+  assert.match(await repliedIn(b, row, SYSTEM_TURN), /Kevin has a "Cancel POUR-1" button/);
+  assert.equal(b.notices.length, 2);
+
+  for (const [result, told] of [['held', /did not reach Kevin/], ['no_topic', /did not reach Kevin/], ['deduped', /another question about this open/]] as const) {
+    const unsent = bench();
+    unsent.deps.notify = async (notice) => (unsent.notices.push(notice), result);
+    for (const sends of [1, 2]) {
+      assert.match(await repliedIn(unsent, row, SYSTEM_TURN), told, result);
+      assert.equal(unsent.notices.length, sends, result);
+    }
+  }
+});
+
+test('BULLPEN-805: a go-ahead button still on its way is not called shown, and is asked again only once it is lost', async () => {
+  const row = readyCloseRow();
+  const retried = bench();
+  withRealNotifier(retried, async () => Promise.reject(new SendFailure('Telegram is down', true, 0)), false);
+  const queued = bench();
+  withRealNotifier(queued, async () => [7], true);
+  for (const b of [retried, queued]) {
+    assert.match(await repliedIn(b, row, SYSTEM_TURN), /on its way to Kevin/);
+    age(b, STALE_OFFER_AGE_MS);
+    assert.match(await repliedIn(b, row, SYSTEM_TURN), /on its way to Kevin/);
+    assert.equal(b.notices.length, 1);
+  }
+  retried.db.prepare('DELETE FROM notices').run();
+  await repliedIn(retried, row, SYSTEM_TURN);
+  assert.equal(retried.notices.length, 2, 'the notifier gave the message up');
+  assert.match(await repliedIn(queued, row, await originOf(queued, { text: 'should we cancel POUR-1?', messageId: 5 })), /Kevin has a "Cancel POUR-1" button/);
+  assert.equal(queued.db.prepare("SELECT COUNT(*) AS n FROM decision_queue WHERE state = 'waiting'").get()?.['n'], 0, 'the queued copy is withdrawn');
+});
+
+test('BULLPEN-805: a typed message closes a Ready ticket only when it asks to close that ticket', async () => {
+  const row = readyCloseRow();
+  const cases: readonly [string, boolean][] = [
+    ['start POUR-1', false], ['POUR-1 looks good', false], ['cancel POUR-2, start POUR-1', false], ['start POUR-1 and cancel POUR-2', false],
+    ['start POUR-1 once POUR-2 is done', false], ['cancel POUR-2', false],
+    ['POUR-1: cancel it', true], ['POUR-1 is a duplicate, drop it', true], ['mark POUR-1 and POUR-2 as done', true], ['close these: POUR-2, POUR-1', true],
+    ['POUR-1 can be closed', true], ['cancel POUR-1 when you get a chance', true], ['drop it', true],
+  ];
+  for (const [text, isClosed] of cases) {
+    const b = bench();
+    assert.equal(await performedBy(b, row, { text, messageId: 3 }), isClosed, text);
+    assert.equal(buttonsSince(b, 0).length, isClosed ? 0 : 1, `${text}: a refusal sends one button`);
+  }
 });

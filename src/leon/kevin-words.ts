@@ -161,11 +161,26 @@ export function isClearHold(origin: TurnOrigin): boolean {
 
 const CLOSE_VERB = /\b(?:cancel|drop|close|complete|done|finish(?:ed)?|delete|remove|kill|scrap|bin)\b/i;
 
+const CLOSE_ASKED = /\b(?:cancel(?:l?ed)?|drop(?:ped)?|closed?|completed?|done|finish(?:ed)?|deleted?|removed?|kill|scrap(?:ped)?|bin(?:ned)?)\b/i;
+const CONDITION = /\b(?:once|when|after|until|till)\b[^,;:.!\n]*?\b(?:done|finished|completed?|closed|cancell?ed)\b/gi;
+const JOINED_IDS = /(\b[A-Z][A-Z0-9]*-\d+)\s*(?:and|&)\s*(?=[A-Z][A-Z0-9]*-\d+\b)/gi;
+const CLAUSE_END = /[,;:.!\n]+|\b(?:and|but|then)\b/i;
+
+function asksToClose(text: string, ticket: string): boolean {
+  let isAboutTicket = false;
+  let saysClose = false;
+  for (const clause of text.replace(CONDITION, ' ').replace(JOINED_IDS, '$1 ').split(CLAUSE_END)) {
+    const named = ticketIds(clause);
+    if (named.size > 0) isAboutTicket = named.has(ticket);
+    if (/[a-z]/i.test(clause.replace(TICKET_ID, ' '))) saysClose = CLOSE_ASKED.test(clause);
+    if (isAboutTicket && saysClose) return true;
+  }
+  return false;
+}
+
 export function mayBeClose(origin: TurnOrigin, ticket: string): boolean {
   if (origin.kind !== 'kevin_telegram' || origin.tapped === true || !isClearWord(origin) || speaksAgainst(origin.text)) return false;
-  const named = ticketIds(origin.text);
-  if (named.size > 0) return named.has(ticket.toUpperCase());
-  return CLOSE_VERB.test(origin.text);
+  return ticketIds(origin.text).size > 0 ? asksToClose(origin.text, ticket.toUpperCase()) : CLOSE_VERB.test(origin.text);
 }
 
 export function speaksAgainstClose(origin: TurnOrigin, ticket: string): boolean {

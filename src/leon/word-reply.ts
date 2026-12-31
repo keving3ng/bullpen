@@ -1,10 +1,13 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { askTapped } from '../messaging/ask-buttons.js';
+import { waitingAskRefs } from '../messaging/decision-queue.js';
+import { isWithdrawnButton } from '../messaging/withdrawn-buttons.js';
 import { asksOrQuotes, saysCannot, ticketIds } from './kevin-words.js';
 
 export const WORD_OFFER_MS = 30 * 60_000;
 export const LEAVE_IT_OPTION = 'Leave it';
-const DAY_MS = 24 * 60 * 60_000;
+const ASK_STANDS_MS = 7 * 24 * 60 * 60_000;
+const SENDING_MS = 60_000;
 
 export type WordAction =
   | 'start'
@@ -67,17 +70,46 @@ function isRecent(db: DatabaseSync, eventId: number, now: Date, messageId?: numb
   return shown === undefined || isWithinOfferWindow(shown, now);
 }
 
-export function wordAsksToday(db: DatabaseSync, now: Date): WordAsk[] {
-  const since = new Date(now.getTime() - DAY_MS).toISOString();
+function standingWordAsks(db: DatabaseSync, now: Date): WordAsk[] {
+  const since = new Date(now.getTime() - ASK_STANDS_MS).toISOString();
   const rows = db.prepare("SELECT id, ts, kind, payload FROM events WHERE kind IN ('ask', 'start_offer') AND ts >= ? AND json_extract(payload, '$.word') IS NOT NULL ORDER BY id DESC").all(since);
-  return rows.flatMap((row) => wordAskFrom(row) ?? []).filter((ask) => isRecent(db, ask.eventId, now));
+  return rows.flatMap((row) => wordAskFrom(row) ?? []);
 }
 
-export function openWordAsks(db: DatabaseSync, now: Date): WordAsk[] {
-  return wordAsksToday(db, now).filter((ask) => !askTapped(db, ask.eventId));
+type Delivery = 'shown' | 'on_its_way' | 'in_queue' | 'lost';
+
+function deliveryOf(db: DatabaseSync, ask: WordAsk, now: Date): Delivery {
+  const ref = `ask:${ask.eventId}`;
+  if (isWithdrawnButton(db, `${ref}:0`)) return 'lost';
+  if (wasSent(db, ask.eventId)) return 'shown';
+  if (waitingAskRefs(db).includes(ref)) return 'in_queue';
+  const notice = db.prepare('SELECT MAX(pending_send IS NOT NULL) AS pending FROM notices WHERE ref = ?').get(ref);
+  if (notice?.['pending'] === 1) return 'on_its_way';
+  return notice?.['pending'] === null && now.getTime() - Date.parse(ask.askedAt) < SENDING_MS ? 'on_its_way' : 'lost';
 }
 
-export function saidLeaveIt(db: DatabaseSync, eventId: number): boolean {
+export interface StandingAsk {
+  ask: WordAsk;
+  state: 'left' | Exclude<Delivery, 'lost'>;
+  isRecent: boolean;
+}
+
+export function standingAsk(db: DatabaseSync, now: Date, isSame: (ask: WordAsk) => boolean): StandingAsk | undefined {
+  for (const ask of standingWordAsks(db, now).filter(isSame)) {
+    const recent = isRecent(db, ask.eventId, now);
+    if (saidLeaveIt(db, ask.eventId)) return { ask, state: 'left', isRecent: recent };
+    if (askTapped(db, ask.eventId)) return undefined;
+    const state = deliveryOf(db, ask, now);
+    if (state !== 'lost') return { ask, state, isRecent: recent };
+  }
+  return undefined;
+}
+
+function openWordAsks(db: DatabaseSync, now: Date): WordAsk[] {
+  return standingWordAsks(db, now).filter((ask) => isRecent(db, ask.eventId, now) && !askTapped(db, ask.eventId));
+}
+
+function saidLeaveIt(db: DatabaseSync, eventId: number): boolean {
   return db.prepare("SELECT 1 AS hit FROM events WHERE kind = 'answer' AND json_extract(payload, '$.askEventId') = ? AND json_extract(payload, '$.optionIndex') = 1 LIMIT 1").get(eventId) !== undefined;
 }
 
