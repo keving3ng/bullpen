@@ -1377,6 +1377,8 @@ stop limits still apply. The public event feed shows each run's `chatgpt` event,
   `chatgpt_week_unused_points`, dated by its reset day (UTC). A refused post is logged once and tried again each heartbeat.
 - **Meter unreadable or used up:** only ChatGPT work stops. One `chatgpt` event says why, and it is not repeated until the
   reason changes. The scheduler still records its own line for each 30-minute check.
+  During a run, a failed reading is logged as an `unread` event and tried again at the next check; the run stops after 3
+  failures in a row. The off switch, pausing and the one-hour limit still work while the meter is unreadable.
 - **Retries:** a finished ticket is never rerun. A ticket is retired after 3 stopped runs; stops caused by switching off,
   pausing or a shutdown do not count.
 - **Protection:** the same as Claude coordinators. Codex runs as `codexer` (1006) with full access inside that user, so

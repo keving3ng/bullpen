@@ -30,6 +30,7 @@ export interface TickDeps {
 }
 
 const UNREADABLE = 'the ChatGPT usage meter could not be read';
+const UNREADABLE_CHECKS_TO_STOP = 3;
 
 async function readOrWhy(deps: TickDeps): Promise<{ reading: Reading } | { why: string }> {
   try {
@@ -43,13 +44,28 @@ function usage(reading: Reading): Record<string, number> {
   return { week: reading.weekUsed, window: reading.windowUsed };
 }
 
+function stopCheck(ticketId: string, before: Reading, deps: TickDeps): () => Promise<string | undefined> {
+  let failures = 0;
+  return async () => {
+    const halted = deps.halted();
+    if (halted !== undefined) return halted;
+    const read = await readOrWhy(deps);
+    if ('reading' in read) {
+      failures = 0;
+      return stopReason(read.reading, before.weekResetsAt);
+    }
+    failures += 1;
+    deps.log({ event: 'unread', ticketId, failures, why: read.why });
+    return failures >= UNREADABLE_CHECKS_TO_STOP ? `${UNREADABLE} ${failures} times in a row` : undefined;
+  };
+}
+
 async function runClaim(claim: Claim, before: Reading, deps: TickDeps): Promise<boolean> {
   const { ticketId } = claim.job;
   deps.log({ event: 'start', ticketId, ...usage(before) });
-  const stop = async (): Promise<string | undefined> => deps.halted() ?? stopReason(await deps.meter(), before.weekResetsAt);
   let outcome: Outcome;
   try {
-    outcome = await deps.work(claim.job, stop);
+    outcome = await deps.work(claim.job, stopCheck(ticketId, before, deps));
     if (outcome.kind === 'stopped' && deps.halted() !== undefined) outcome = { ...outcome, spared: true };
   } catch (error) {
     const why = cutCredentialShapes(errorMessage(error));

@@ -139,6 +139,36 @@ test('BULLPEN-597: a meter that fails after a finished job still records the end
   assert.deepEqual(events, ['start', 'end', 'idle']);
 });
 
+test('BULLPEN-817: a run outlives failed meter readings until three in a row, and every other stop still works', async () => {
+  const unread = 'the ChatGPT usage meter could not be read 3 times in a row';
+  const cases: [string, string, Outcome, number][] = [
+    ['one failure', 'ok fail ok ok', { kind: 'nothing' }, 1],
+    ['failures not in a row', 'fail fail ok fail fail', { kind: 'nothing' }, 4],
+    ['three in a row', 'ok fail fail fail ok', { kind: 'stopped', why: unread }, 3],
+    ['limit reached after a failure', 'fail full ok', { kind: 'stopped', why: 'week 90% used, stop is 90%' }, 1],
+    ['switched off after a failure', 'fail off ok', { kind: 'stopped', why: 'switched off', spared: true }, 1],
+  ];
+  for (const [name, checks, expected, unreadEvents] of cases) {
+    let current = 'ok';
+    const { deps, handed, events } = fakeTick([], async (_job, stop) => {
+      for (const check of checks.split(' ')) {
+        current = check;
+        const why = await stop();
+        if (why !== undefined) return { kind: 'stopped', why };
+      }
+      current = 'full';
+      return { kind: 'nothing' };
+    });
+    const meter = async (): Promise<Reading> => {
+      if (current === 'fail') throw new Error('usage meter closed without an answer');
+      return reading(current === 'full' ? { weekUsed: 90 } : {});
+    };
+    await tick({ ...deps, meter, halted: () => (current === 'off' ? 'switched off' : undefined) });
+    assert.deepEqual(handed, [expected], name);
+    assert.equal(events.filter((event) => event === 'unread').length, unreadEvents, name);
+  }
+});
+
 test('BULLPEN-531: a limit or login failure records one line, hands the ticket back and stops', async () => {
   const { deps, handed, events } = fakeTick([reading()], async () => {
     throw new Error('sign-in expired');
