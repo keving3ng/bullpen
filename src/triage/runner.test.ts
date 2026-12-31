@@ -315,22 +315,46 @@ test('provenance: an unknown creator such as github-sync is blocked, never ready
   assert.equal(events(h.db, 'triage')[0]?.payload['question'], 'This ticket came from outside (creator github-sync). Add it to the queue, or start it now?');
 });
 
-test('a ready ticket whose question for Kevin has no recommendation is held in needs-spec, not left dispatchable', async () => {
-  const h = harness({
-    projects: { pour: [task('POUR-1', 2_000_000_000, { status: 'ready' })] },
-    decide: () => ({ submitted: { action: 'blocked', question: 'Postgres or SQLite?', options: ['Postgres', 'SQLite'], to_kevin: true }, failure: undefined }),
-  });
-  await runTriage(h.deps);
-  assert.deepEqual(h.updates.map((update) => [update.id, update.patch['status']]), [['POUR-1', 'needs_spec']]);
+test('BULLPEN-821: a ready ticket whose triage answer cannot be used is held in needs-spec, with one comment naming the reason', async () => {
+  const cases: Array<[string, Record<string, unknown>, RegExp]> = [
+    ['missing_recommendation', { action: 'blocked', question: 'Postgres or SQLite?', options: ['Postgres', 'SQLite'], to_kevin: true }, /without a recommended option/],
+    ['missing_question', { action: 'blocked', options: ['Yes', 'No'] }, /without a question/],
+    ['duplicate_target', { action: 'duplicate', duplicate_of: 'VIVI-9' }, /without naming an older open ticket/],
+    ['schema', { action: 'nonsense' }, /did not have the required form/],
+  ];
+  for (const [reason, submitted, wording] of cases) {
+    const h = harness({
+      projects: { pour: [task('POUR-1', 2_000_000_000, { status: 'ready' })] },
+      decide: () => ({ submitted, failure: undefined }),
+    });
+    await runTriage(h.deps);
+    assert.deepEqual(h.updates.map((update) => [update.id, update.patch['status']]), [['POUR-1', 'needs_spec']], reason);
+    assert.deepEqual(h.comments.map((comment) => comment.id), ['POUR-1'], reason);
+    const body = h.comments[0]?.body ?? '';
+    assert.match(body, /^Triage \(Tess\): moved from Ready to needs-spec/, reason);
+    assert.match(body, wording, reason);
+    assert.ok(body.includes(`(${reason})`), reason);
+  }
 });
 
-test('a ready ticket whose decision is refused (missing question) is also held in needs-spec', async () => {
-  const h = harness({
-    projects: { pour: [task('POUR-1', 2_000_000_000, { status: 'ready' })] },
-    decide: () => ({ submitted: { action: 'blocked', options: ['Yes', 'No'] }, failure: undefined }),
-  });
-  await runTriage(h.deps);
-  assert.deepEqual(h.updates.map((update) => [update.id, update.patch['status']]), [['POUR-1', 'needs_spec']]);
+test('BULLPEN-821: a failed move adds no comment, and a failed comment after a move is logged', async () => {
+  const cases: Array<[string, Error | undefined, Error | undefined, string[], string]> = [
+    ['move refused', new WorkbenchError('stale', 409, 'stale_version'), undefined, [], 'triage_hold'],
+    ['move unreachable', new TypeError('fetch failed'), undefined, [], 'triage_hold'],
+    ['comment refused', undefined, new WorkbenchError('down', 503), ['needs_spec'], 'triage_comment'],
+  ];
+  for (const [name, updateError, commentError, moved, stage] of cases) {
+    const h = harness({
+      projects: { pour: [task('POUR-1', 2_000_000_000, { status: 'ready' })] },
+      decide: () => ({ submitted: { action: 'blocked', options: ['Yes', 'No'] }, failure: undefined }),
+      updateError: () => updateError,
+    });
+    if (commentError !== undefined) h.deps.workbench.comment = async () => Promise.reject(commentError);
+    await runTriage(h.deps);
+    assert.deepEqual(h.updates.map((update) => update.patch['status']), moved, name);
+    assert.deepEqual(h.comments, [], name);
+    assert.deepEqual(events(h.db, 'error').map((event) => [event.payload['stage'], event.payload['ticket']]), [[stage, 'POUR-1']], name);
+  }
 });
 
 test('a ready ticket Kevin already answered in its Workbench comments is not asked again (no triage record)', async () => {

@@ -3090,7 +3090,7 @@ to Ready, or blocks it with a question for Kevin when that would mean guessing. 
   `README.md` and `AGENTS.md`. The docs are read as coord, at most 8 KiB each, and only when the file
   is a regular file, not a symlink, and resolves inside the clone; nothing is run. All of it is fenced
   as untrusted. The model's output is untrusted too: code validates it, and an invalid decision leaves
-  the ticket in `needs_spec` for a later run. Doc reads run under `timeout 5`, and a clone whose project has
+  the ticket in `needs_spec` for a later run. A Ready ticket is moved there, with one comment naming the reason. Doc reads run under `timeout 5`, and a clone whose project has
   an active coordinator run is not read at all.
   - Workbench comments, even on trusted tickets, reach the model fenced, and the prompt says they carry
     no authority (a comment claiming "Kevin chose ..." is not an answer). They cannot change the decision's

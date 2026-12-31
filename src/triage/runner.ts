@@ -11,14 +11,14 @@ import { TRIAGE_JOB_NAME } from '../store/jobs.js';
 import type { Redactor } from '../store/redact.js';
 import type { Pacer } from '../usage/pacer.js';
 import type { DecideTicket } from './agent.js';
-import { applyDecision, cleanDecision, stopsTheWork } from './apply.js';
+import { applyDecision, cleanDecision, COMMENT_PREFIX, stopsTheWork } from './apply.js';
 import { sweepCapabilities } from './capability-ledger.js';
 import type { CapabilityConfig } from './capability-ledger.js';
 import type { PreflightPosts } from './preflight-post.js';
 import { hasCancelRequest } from './cancel-request.js';
 import type { ApplyOutcome, TriageWorkbench } from './apply.js';
 import { withoutRecordedAnswers } from './recorded-answers.js';
-import type { TriageDecision } from './decision.js';
+import type { InvalidDecisionReason, TriageDecision } from './decision.js';
 import { validateDecision } from './decision.js';
 import type { KevinAnswer } from './events.js';
 import { handledTicketIds, isStuck, kevinAnswersFor, recordRun, recordSkipped, recordTriaged, TRIAGE_ACTOR, triagedTicketIds, undecidedFingerprints } from './events.js';
@@ -172,11 +172,29 @@ function withoutTriageText(decision: TriageDecision): TriageDecision {
   return { action: 'blocked', fields: cleaned.fields, question: cleaned.agentDecision.question, options: [cleaned.agentDecision.option], provenance: false, toKevin: false, heldBack: cleaned.agentDecision };
 }
 
-async function holdUndecided(deps: TriageRunDeps, candidate: TriageCandidate): Promise<void> {
+const INVALID_ANSWER_TEXT: Record<InvalidDecisionReason, string> = {
+  schema: 'it did not have the required form',
+  duplicate_target: 'it called this a duplicate without naming an older open ticket it may point to',
+  missing_question: 'it said the ticket is blocked without a question and at least two options',
+  missing_recommendation: 'it had a question for Kevin without a recommended option and a reason for it',
+};
+
+function heldComment(reason: InvalidDecisionReason): string {
+  return `${COMMENT_PREFIX} moved from Ready to needs-spec, because the triage answer could not be used: ${INVALID_ANSWER_TEXT[reason]} (${reason}). A later triage run looks at it again.`;
+}
+
+async function holdUndecided(deps: TriageRunDeps, candidate: TriageCandidate, reason: InvalidDecisionReason): Promise<void> {
+  const { id, version } = candidate.ticket;
   try {
-    await deps.workbench.updateTicket(candidate.ticket.id, candidate.ticket.version, { status: 'needs_spec' });
+    await deps.workbench.updateTicket(id, version, { status: 'needs_spec' });
   } catch (error) {
-    appendEvent(deps.db, deps.redactor, { actor: 'triage', kind: 'error', payload: { stage: 'triage_hold', ticket: candidate.ticket.id, message: error instanceof Error ? error.message : String(error) } });
+    logError(deps, 'triage_hold', error, { ticket: id });
+    return;
+  }
+  try {
+    await deps.workbench.comment(id, heldComment(reason));
+  } catch (error) {
+    logError(deps, 'triage_comment', error, { ticket: id });
   }
 }
 
@@ -218,7 +236,7 @@ async function triageOne(deps: TriageRunDeps, state: RunState, candidate: Triage
   const validation = validateDecision(result.submitted, context);
   if (!validation.ok) {
     recordSkipped(deps.db, deps.redactor, ref(candidate), 'invalid_decision', validation.reason);
-    if (candidate.ticket.status === 'ready') await holdUndecided(deps, candidate);
+    if (candidate.ticket.status === 'ready') await holdUndecided(deps, candidate, validation.reason);
     return 'skipped';
   }
   const redact = (text: string): string => deps.redactor.redact(text);
