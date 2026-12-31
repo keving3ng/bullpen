@@ -195,7 +195,8 @@ test('BULLPEN-421: a yes that answers no single start question is never applied;
   }
 });
 
-test('BULLPEN-693: a typed reply that declines or does not answer a Tess question leaves its ticket unanswered', async () => {
+test('BULLPEN-693: a typed reply that declines or does not answer a Tess question leaves its ticket unanswered', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: NOW });
   for (const text of ['POUR-1 Not now', 'POUR-1 sure thing', 'absolutely']) {
     const w = world();
     await showQuestion(w, 'POUR-1');

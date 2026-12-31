@@ -50,6 +50,9 @@ test('BULLPEN-570: a start list loses no ticket, and leaves the queue once none 
   await ask(second);
   await ask(first, second);
   assert.deepEqual(listed(), ['APP-1', 'APP-2']);
+  assert.equal(waiting(), 1, 'one item for the project');
+  await gate.askForTypedStarts('site', [{ id: 'SITE-1', title: 'Repaint the garden fence', fingerprint: FINGERPRINT }]);
+  assert.deepEqual(queueView(db, NOW).waiting.map((item) => item.text.match(/(?<=start )[A-Z]+-\d/g)), [['APP-1', 'APP-2'], ['SITE-1']], 'one item for each project');
   await run('in_progress');
   assert.equal(waiting(), 0);
   await ask(first);
