@@ -472,31 +472,27 @@ test('rotation event payloads carry only the secret name, stage and KV versions 
   }
 });
 
-test('github-token-infra has the same manual 90-day policy as github-token (BULLPEN-61)', () => {
-  const github = SECRET_POLICIES.find((policy) => policy.name === 'github-token');
-  const infra = SECRET_POLICIES.find((policy) => policy.name === 'github-token-infra');
-  assert.ok(github !== undefined && infra !== undefined);
-  assert.deepEqual({ ...infra, name: 'github-token' }, github);
-  assert.equal(infra.maxAgeDays, 90);
-});
-
-test('BULLPEN-63: github-keg-cli-token is manual at 90 days; absent it is skipped quietly, stored it is reported due', async () => {
-  assert.deepEqual(policyFor('github-keg-cli-token'), { name: 'github-keg-cli-token', provider: 'manual', maxAgeDays: 90, actAtDays: 76, mayBeAbsent: true });
-  const t = setup();
-  recordPriorCanaryRotation(t.db);
-  t.vault.seed('rotation-canary', OLD_CANARY, 1, daysAgo(1));
-  assert.ok(!(await createSecretsDue(t.deps)()).includes('github-keg-cli-token'));
-  assert.ok(!metadataErrors(t.db).some((payload) => (payload as Record<string, unknown>)['secret'] === 'github-keg-cli-token'), 'absent CLI token logged an error');
-  await createSecretsDue(t.deps)();
-  const notes = t.db.prepare("SELECT payload FROM events WHERE kind = 'warn' AND actor = 'rotation'").all().map((row) => JSON.parse(String(row['payload'])) as Record<string, unknown>);
-  assert.equal(notes.filter((payload) => payload['secret'] === 'github-keg-cli-token').length, 1, 'BULLPEN-57: noted once, not on every check');
-  assert.ok(notes.some((payload) => payload['secret'] === 'anthropic-overflow-key'), 'BULLPEN-57: the optional overflow key is noted, not errored');
-  assert.ok(metadataErrors(t.db).some((payload) => (payload as Record<string, unknown>)['secret'] === 'github-token'), 'other absent secrets still log');
-  t.vault.seed('github-keg-cli-token', 'github_pat_readonly-0001', 1, daysAgo(80));
-  assert.ok((await createSecretsDue(t.deps)()).includes('github-keg-cli-token'));
-  assert.equal(await rotateSecret(t.deps, policyFor('github-keg-cli-token')), 'manual_due');
-  assert.deepEqual(t.vault.writes(), []);
-});
+for (const [ticket, name] of [['BULLPEN-63', 'github-keg-cli-token'], ['BULLPEN-780', 'github-token-infra-branches']] as const) {
+  test(`${ticket}: ${name} is manual at 90 days; absent it is skipped quietly, stored it is reported due`, async () => {
+    assert.deepEqual(SECRET_POLICIES.find((policy) => policy.name === name), { name, provider: 'manual', maxAgeDays: 90, actAtDays: 76, mayBeAbsent: true });
+    const t = setup();
+    recordPriorCanaryRotation(t.db);
+    t.vault.seed('rotation-canary', OLD_CANARY, 1, daysAgo(1));
+    assert.ok(!(await createSecretsDue(t.deps)()).includes(name));
+    const missing = metadataErrors(t.db).map((payload) => (payload as Record<string, unknown>)['secret']);
+    assert.ok(!missing.includes(name), `absent ${name} logged an error`);
+    assert.ok(!missing.includes('github-token-infra'), 'BULLPEN-780: the unused key is not looked for');
+    await createSecretsDue(t.deps)();
+    const notes = t.db.prepare("SELECT payload FROM events WHERE kind = 'warn' AND actor = 'rotation'").all().map((row) => JSON.parse(String(row['payload'])) as Record<string, unknown>);
+    assert.equal(notes.filter((payload) => payload['secret'] === name).length, 1, 'BULLPEN-57: noted once, not on every check');
+    assert.ok(notes.some((payload) => payload['secret'] === 'anthropic-overflow-key'), 'BULLPEN-57: the optional overflow key is noted, not errored');
+    assert.ok(missing.includes('github-token'), 'other absent secrets still log');
+    t.vault.seed(name, 'github_pat_test-0001', 1, daysAgo(80));
+    assert.ok((await createSecretsDue(t.deps)()).includes(name));
+    assert.equal(await rotateSecret(t.deps, policyFor(name)), 'manual_due');
+    assert.deepEqual(t.vault.writes(), []);
+  });
+}
 
 test('LEON-LOG-10: a failed rotation files one ticket, asks Kevin when only he can fix it, and never sits only in the log', async () => {
   const cases: Array<[string, (t: ReturnType<typeof setup>) => void, boolean]> = [

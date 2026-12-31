@@ -14,7 +14,7 @@ const CANARY_SECRET: SecretName = 'rotation-canary';
 
 const FIXED_POLICIES: readonly SecretPolicy[] = [
   { name: 'github-token', provider: 'manual', maxAgeDays: 90, actAtDays: 76 },
-  { name: 'github-token-infra', provider: 'manual', maxAgeDays: 90, actAtDays: 76 },
+  { name: 'github-token-infra-branches', provider: 'manual', maxAgeDays: 90, actAtDays: 76, mayBeAbsent: true },
   { name: 'github-keg-cli-token', provider: 'manual', maxAgeDays: 90, actAtDays: 76, mayBeAbsent: true },
   { name: 'claude-oauth-token', provider: 'manual', maxAgeDays: 365, actAtDays: 351 },
   { name: 'telegram-bot-token', provider: 'manual', maxAgeDays: 365, actAtDays: 351 },

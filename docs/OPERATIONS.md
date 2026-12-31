@@ -305,8 +305,8 @@ To turn it on:
 2. Store it in OpenBao at `kv/projects/bullpen/github-token-infra-branches`, key `value`.
 3. Set `BULLPEN_INFRA_BRANCHES=on` in bullpen's `environment` in `services/keg-config/catalog.json`.
 
-`github-keg-cli-token` (read only) must exist. `projects.json` must hold no other entry for infra or jonas-config, or
-Bullpen refuses to start. To turn it off, remove the variable.
+`github-keg-cli-token` (read only) must exist. To turn it off, remove the variable. On or off, Bullpen refuses to start
+when `projects.json` holds an entry for infra or jonas-config.
 
 On:
 
@@ -2677,7 +2677,7 @@ with a fixed table (`src/rotation/policy.ts`):
 |---|---|---|---|
 | `rotation-canary` | random | `BULLPEN_CANARY_MAX_AGE_DAYS` (7) | same |
 | `github-token` | manual | 90 | 76 |
-| `github-token-infra` | manual | 90 | 76 |
+| `github-token-infra-branches` | manual | 90 | 76 |
 | `github-keg-cli-token` | manual | 90 | 76 |
 | `claude-oauth-token` | manual | 365 | 351 |
 | `telegram-bot-token` | manual | 365 | 351 |

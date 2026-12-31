@@ -787,9 +787,10 @@ function containerSettings(values: ContainerValues, projects: readonly ProjectCo
   };
 }
 
-function withInfraBranches(listed: ProjectConfig[], repo: string, problems: string[]): ProjectConfig[] {
-  problems.push(...infraBranchProblems(listed, repo));
-  return [...listed, infraBranchProject(repo, KEG_CLI_TOKEN_SECRET)];
+function withInfraBranches(listed: ProjectConfig[], repo: string, flag: string | undefined, problems: string[]): ProjectConfig[] {
+  const switchedOn = flag === INFRA_BRANCHES_ON_VALUE;
+  problems.push(...infraBranchProblems(listed, repo, switchedOn));
+  return switchedOn ? [...listed, infraBranchProject(repo, KEG_CLI_TOKEN_SECRET)] : listed;
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv, projectsJson: string): AppConfig {
@@ -797,8 +798,8 @@ export function loadConfig(env: NodeJS.ProcessEnv, projectsJson: string): AppCon
   const envResult = envSchema.safeParse(env);
   if (!envResult.success) problems.push(...formatIssues('', envResult.error));
   const listed = parseProjectsJson(projectsJson, problems);
-  const projects = envResult.success && envResult.data.BULLPEN_INFRA_BRANCHES === INFRA_BRANCHES_ON_VALUE
-    ? withInfraBranches(listed, envResult.data.BULLPEN_KEG_CLI_REPO, problems)
+  const projects = envResult.success
+    ? withInfraBranches(listed, envResult.data.BULLPEN_KEG_CLI_REPO, envResult.data.BULLPEN_INFRA_BRANCHES, problems)
     : listed;
   const coordUser = envResult.success
     ? parseCoordUser(envResult.data.BULLPEN_COORD_UID, envResult.data.BULLPEN_COORD_GID, problems)

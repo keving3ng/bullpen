@@ -64,7 +64,6 @@ test('the projects fixture has valid deploy kinds and matches the protected-proj
     'sample-lib': 'none',
     workbench: 'none',
     kegclaude: 'none',
-    infra: 'none',
     'sample-notes': 'none',
   };
   const docsProjects = ['kegclaude', 'sample-notes'];
@@ -79,8 +78,9 @@ test('the projects fixture has valid deploy kinds and matches the protected-proj
   const workbench = projects.find((project) => project.name === 'workbench');
   assert.deepEqual(workbench?.deploy, { kind: 'none' });
   assert.deepEqual(projects.filter(isWorkbenchProject).map((project) => project.name), ['workbench']);
-  assert.deepEqual(projects.filter(isProtectedProject).map((project) => project.name), [...PROTECTED_PROJECTS]);
-  assert.deepEqual(projects.filter(isProtectedProject).map((project) => project.workbenchProject), [...PROTECTED_WORKBENCH_PROJECTS]);
+  const withInfra = loadConfig({ ...FULL_ENV, BULLPEN_INFRA_BRANCHES: 'on' }, PROJECTS_JSON).projects;
+  assert.deepEqual(withInfra.filter(isProtectedProject).map((project) => project.name), [...PROTECTED_PROJECTS]);
+  assert.deepEqual(withInfra.filter(isProtectedProject).map((project) => project.workbenchProject), [...PROTECTED_WORKBENCH_PROJECTS]);
   assert.ok(PROTECTED_PROJECTS.includes('infra') && PROTECTED_WORKBENCH_PROJECTS.includes('infra'));
   assert.equal(isProtectedProject({ name: 'renamed-infra', workbenchProject: 'infra' }), true);
   const bullpen = projects.find((project) => project.name === 'bullpen');
@@ -715,9 +715,20 @@ test('BULLPEN infra path: off by default; BULLPEN_INFRA_BRANCHES=on alone adds t
 
 test('BULLPEN infra path: a second route to infra in projects.json, or naming the write token anywhere, refuses to start', () => {
   const entry = { name: 'x', workbench_project: 'x', repo: 'https://github.com/o/x.git', test_command: ['t'], deploy: { kind: 'none' } };
-  for (const second of [{ name: 'infra' }, { name: 'jonas-config' }, { workbench_project: 'infra' }, { ticket_prefix: 'infra' }, { repo: 'https://github.com/keving3ng/jonas-config' }]) {
-    assert.throws(() => loadConfig({ ...FULL_ENV, BULLPEN_INFRA_BRANCHES: 'on' }, JSON.stringify([{ ...entry, ...second }])), /remove .* from projects.json/, JSON.stringify(second));
+  const seconds = [
+    { name: 'infra' }, { name: 'jonas-config' }, { workbench_project: 'infra' }, { ticket_prefix: 'infra' }, { ticket_prefix: 'INFRA' },
+    { repo: 'https://github.com/keving3ng/jonas-config' }, { repo: 'https://www.github.com/keving3ng/jonas-config.git/' },
+  ];
+  const refusal = /an infra or jonas-config entry in the projects file is not allowed; use BULLPEN_INFRA_BRANCHES/;
+  const otherTool = { BULLPEN_KEG_CLI_REPO: 'https://git.example.com/o/tool.git' };
+  for (const flag of [{}, { BULLPEN_INFRA_BRANCHES: 'off' }, { BULLPEN_INFRA_BRANCHES: 'on' }, otherTool]) {
+    for (const second of seconds) {
+      assert.throws(() => loadConfig({ ...FULL_ENV, ...flag }, JSON.stringify([{ ...entry, ...second }])), refusal, `BULLPEN-780: ${JSON.stringify({ ...flag, ...second })}`);
+    }
   }
+  const elsewhere = JSON.stringify([{ ...entry, repo: 'https://git.example.com/o/x.git' }]);
+  assert.deepEqual(loadConfig({ ...FULL_ENV, ...otherTool }, elsewhere).projects.map((project) => project.name), ['x'], 'BULLPEN-780: an ordinary entry still starts');
+  assert.throws(() => loadConfig({ ...FULL_ENV, ...otherTool, BULLPEN_INFRA_BRANCHES: 'on' }, elsewhere), /needs BULLPEN_KEG_CLI_REPO to be a github.com repository/);
   assert.throws(() => loadConfig(FULL_ENV, JSON.stringify([{ ...entry, github_token_secret: 'github-token-infra-branches' }])), /reserved for Bullpen's own side-branch push/);
 });
 

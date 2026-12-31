@@ -58,17 +58,25 @@ function repoKey(repo: string): string | undefined {
   return slug === undefined ? undefined : `${slug.owner}/${slug.repo}`.toLowerCase();
 }
 
+function isInfraRepo(repo: string, infraRepo: string | undefined): boolean {
+  const key = repoKey(repo);
+  if (key !== undefined && key === infraRepo) return true;
+  return repo.toLowerCase().replace(/\/+$/, '').replace(/\.git$/, '').endsWith(`/${INFRA_TOOL_NAME}`);
+}
+
 function isSecondRoute(project: ProjectConfig, infraRepo: string | undefined): boolean {
   const name = project.name.toLowerCase();
   return name === INFRA_PROJECT_ID || name === INFRA_TOOL_NAME
     || project.workbenchProject.toLowerCase() === INFRA_PROJECT_ID
     || project.ticketPrefix?.toUpperCase() === INFRA_TICKET_PREFIX
-    || repoKey(project.repo) === infraRepo;
+    || isInfraRepo(project.repo, infraRepo);
 }
 
-export function infraBranchProblems(projects: readonly ProjectConfig[], repo: string): string[] {
+export function infraBranchProblems(projects: readonly ProjectConfig[], repo: string, switchedOn: boolean): string[] {
   const infraRepo = repoKey(repo);
-  if (infraRepo === undefined) return ['BULLPEN_INFRA_BRANCHES needs BULLPEN_KEG_CLI_REPO to be a github.com repository'];
   const taken = projects.filter((project) => isSecondRoute(project, infraRepo)).map((project) => project.name);
-  return taken.length === 0 ? [] : [`BULLPEN_INFRA_BRANCHES adds the infra project itself: remove ${taken.join(', ')} from projects.json`];
+  return [
+    ...(switchedOn && infraRepo === undefined ? ['BULLPEN_INFRA_BRANCHES needs BULLPEN_KEG_CLI_REPO to be a github.com repository'] : []),
+    ...(taken.length === 0 ? [] : [`an infra or jonas-config entry in the projects file is not allowed; use BULLPEN_INFRA_BRANCHES (remove ${taken.join(', ')})`]),
+  ];
 }
