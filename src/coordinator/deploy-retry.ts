@@ -11,6 +11,7 @@ import { activeHold } from '../store/holds.js';
 import type { Redactor } from '../store/redact.js';
 import { hasHumanHold } from '../trusted-start.js';
 import { CONFIG_CHANGE_CODE } from './config-change.js';
+import { BECKWITH } from './reporter/launchers.js';
 import type { DeployFailure } from './config-change.js';
 
 export const DEPLOY_PENDING_CODE = 'deploy_pending';
@@ -65,6 +66,14 @@ export function deployScheduledRecently(db: DatabaseSync, ticketId: string, now:
   return db.prepare(`SELECT 1 AS hit FROM events WHERE ticket = ? AND ts >= ?
     AND ((kind = 'blocked' AND json_extract(payload, '$.deployRetryCommit') IS NOT NULL)
       OR (kind = 'ticket_decision' AND json_extract(payload, '$.source') = '${SOURCE}' AND json_extract(payload, '$.result') = '${INTENT}')) LIMIT 1`).get(ticketId, since) !== undefined;
+}
+
+export function hasUndeployedPush(db: DatabaseSync, project: string, ticketId: string): boolean {
+  return db.prepare(`SELECT 1 AS hit FROM events p WHERE p.ticket = ? AND p.project = ? AND p.kind = 'deploy'
+    AND json_extract(p.payload, '$.stage') = 'guarded_push' AND json_extract(p.payload, '$.target') = 'main'
+    AND NOT EXISTS (SELECT 1 FROM events d JOIN runs r ON r.id = json_extract(d.payload, '$.runId')
+      WHERE d.ticket = p.ticket AND d.project = p.project AND d.kind = 'done' AND d.id > p.id AND r.launcher_target IS NOT '${BECKWITH}')
+    LIMIT 1`).get(ticketId, project) !== undefined;
 }
 
 export interface OpenDeployIntent {

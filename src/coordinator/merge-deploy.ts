@@ -73,7 +73,7 @@ export function pushDeployDecision(pushed: PushedChange, isBarred: RedeployBar, 
   const pending = deployPendingOf({ code: DEPLOY_PENDING_CODE, ...(pushed.commit === undefined ? {} : { commit: pushed.commit }) });
   if (pending === undefined) return undeployedPush('Bullpen has no full commit id for it. Deploy it by hand');
   const byHand = `Deploy it by hand.\nDetails: commit ${pending.commit}`;
-  const done = { pushConfirmed: true as const, mergedCommit: pending.commit };
+  const done = { mergedCommit: pending.commit };
   if (!mayRedeploy(pushed.project, pushed.ticket, isBarred)) return { ...undeployedPush(`Bullpen may not deploy this ticket on its own. ${byHand}`), ...done };
   if (deployScheduledBefore(history, pushed.ticket.id, pending.commit)) return { ...undeployedPush(`A deploy was already scheduled for this ticket today, so Bullpen will not schedule another. ${byHand}`), ...done };
   return { kind: 'blocked', ...done, deployRetry: { ...pending, merge: true }, reason: `Bullpen pushed the change to main and deploys it once, then checks it live.\nDetails: commit ${pending.commit}` };

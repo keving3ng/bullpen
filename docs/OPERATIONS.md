@@ -1531,7 +1531,7 @@ Where the container's address changes on each deploy (several Docker networks), 
 A run goes to beckwith only when sprint mode is on (or Kevin typed `/beckwith always`), the project is listed, beckwith asked for work with a built image in
 the last minute, fewer runs are active there than its run limit (4, or `/runlimit beckwith <N>`), it is not backing off after runs that never started, usage pacing
 allows a run, both beckwith secrets are saved and differ from the project's own, and `git ls-remote` of the project's
-repository works from Jonas with `github-token-beckwith` (BULLPEN-838). That answer is kept for 5 minutes, so a widened
+repository answers from Jonas within 10 seconds with `github-token-beckwith` (BULLPEN-838). That answer is kept for 5 minutes, so a widened
 token is noticed within that time; a failed or unanswered check keeps the run on Jonas and logs one `beckwith` warning
 until a later check succeeds. It is decided once, at dispatch, and
 kept on the run row. Otherwise the run is dispatched as before. Its job carries those two secrets and no `KEG_` variable
@@ -1539,22 +1539,25 @@ kept on the run row. Otherwise the run is dispatched as before. Its job carries 
 does not stop its dispatch; the usage limits still apply. It never uses API credit. While usage is unknown (see "Stale
 usage"), the check for whether beckwith may take a run counts the runs on both machines (BULLPEN-832).
 
-Research and proposal tickets may go for any listed project; beckwith's commits are dropped, Bullpen pushes nothing for them, and a
-`deploy_failure` in the result of any beckwith run is ignored. Planned and experimental (coding) tickets need
+Research and proposal tickets may go for any listed project; beckwith's commits are dropped, Bullpen pushes nothing for
+them, and a `deploy_failure` in the result of any beckwith run is ignored. Planned and experimental (coding) tickets need
 `BULLPEN_GUARDED_COORD_UID/GID` (BULLPEN-661) and go for `bullpen`, `workbench`, or a `code` project that is not a side
-branch and whose deploy is `none` or `push`, or is `keg` with push delivery on an unprotected project (BULLPEN-838). A
-`push` deploy goes live from Bullpen's own push. They never go for a project whose `workbench_project` is `infra` or
-`agentconfig`, or for `keg-config`: those commits reach the Jonas server or every agent's instructions. A `keg` project
-with `pr` delivery stays on Jonas for coding.
+branch and whose deploy is `none` or `push`, or is `keg` with push delivery (BULLPEN-838). A `push` deploy goes live from
+Bullpen's own push. Apart from `bullpen` and `workbench`, coding never goes there for a protected project (whatever its
+deploy), for `gauntlet` (it decides merges), for `keg-config`, or where `workbench_project` is `infra`, `agentconfig` or
+`gauntlet`: those commits reach the Jonas server, every agent's instructions or the merge gate. A `keg` project with `pr`
+delivery stays on Jonas for coding.
 
 For a `keg` project other than `bullpen` and `workbench`, Bullpen's push does not deploy. It blocks the ticket with the
 same one-time deploy retry a merged pull request gets ("Bullpen reruns only the deploy, once"): at least 15 minutes
 later the ticket returns to Ready and a run on Jonas, with the Keg credential, deploys without changing code. A held or
-refused push schedules nothing. A ticket Bullpen may not deploy on its own, or one that had a deploy scheduled in the
-last 24 hours, is not sent to beckwith for coding, and no ticket with an open deploy is sent there for anything. If the
-ticket is barred only after dispatch, the push still happens and the blocker says to deploy that commit by hand. Because
-the deploy runs on Jonas, beckwith commits to these projects may also not change `scripts/**` or `deploy/**`; a deploy
-command that runs other files from the repository (a root shell script, a `Makefile`) is not covered.
+refused push schedules nothing. If Bullpen may not deploy the ticket by then, the push still happens and the blocker goes
+to review with the commit to deploy by hand. A ticket is not sent to beckwith for coding on such a project while Bullpen
+may not deploy it, while it had a deploy scheduled in the last 24 hours, or, however long ago, while its push to main has
+no run on Jonas that finished after it; no ticket with an open deploy is sent there for anything. Because the deploy runs
+on Jonas, beckwith commits to these projects may also not change `scripts`, `deploy`, `bin`, `tools` or `ops` folders,
+`Makefile` or `*.sh` files at any depth, or any repository path named in the deploy command. A file the command reaches
+indirectly is not covered.
 
 A coding run on beckwith is marked
 "Bullpen pushes": it gets the guarded lifecycle (commit, never push), and Bullpen checks the returned bundle in its own

@@ -5,7 +5,7 @@ import type { TestContext } from 'node:test';
 import type { WorkbenchTicket } from '../../clients/workbench.js';
 import type { ProjectConfig, ProjectDeploy } from '../../config.js';
 import { Redactor } from '../../store/redact.js';
-import { activeDeployRetry, retryPendingDeploys } from '../deploy-retry.js';
+import { activeDeployRetry, DEPLOY_RETRY_ACTION, retryPendingDeploys } from '../deploy-retry.js';
 import { writeLiveOverride } from '../../store/live-overrides.js';
 import { listRecentRuns } from '../../store/runs.js';
 import {
@@ -133,6 +133,10 @@ const beckwithTargetOf = async (h: Harness, ticket: Partial<WorkbenchTicket>, wo
   return h.sup.beckwithTargetFor(project, workType, { id: TICKET_ID, projectId: 'pour', labels: [], ...ticket } as unknown as WorkbenchTicket);
 };
 
+const blockedEvent = (h: Harness): Record<string, unknown> | undefined => h.events().filter((event) => event.kind === 'blocked').at(-1)?.payload;
+
+const blockerAction = (h: Harness): unknown => (patches(h).at(-1)?.['blocker'] as { resolution: { action: string } } | undefined)?.resolution.action;
+
 const scheduledDeploys = (h: Harness): unknown[] => h.events().filter((event) => event.payload['deployRetryCommit'] !== undefined).map((event) => event.payload['deployRetryCommit']);
 
 async function sweepDeploys(h: Harness): Promise<string[]> {
@@ -147,10 +151,12 @@ async function sweepDeploys(h: Harness): Promise<string[]> {
 
 test('BULLPEN-838: commits Bullpen pushes for a Keg service are deployed once by a run on jonas, also after a restart', async (t) => {
   const { h, queued } = await dispatch(t, { overpourDeploy: KEG });
-  for (const pattern of ['scripts/**', 'deploy/**']) assert.ok(h.guardedInputs[0]?.deniedPatterns.includes(pattern), pattern);
+  for (const pattern of ['**/scripts/**', '**/deploy/**']) assert.ok(h.guardedInputs[0]?.deniedPatterns.includes(pattern), pattern);
   assert.match(queued[0]?.job.prompt ?? '', /Bullpen deploys what it pushes, after this run/);
   assert.deepEqual(scheduledDeploys(h), [PUSHED]);
   assert.match(JSON.stringify(patches(h).at(-1)), /deploys it once/);
+  assert.equal(blockerAction(h), DEPLOY_RETRY_ACTION);
+  assert.equal(blockedEvent(h)?.['shipsOnRelease'], undefined, 'no Bullpen release ships it');
   assert.equal(h.events().some((event) => event.payload['stage'] === 'release_wait'), false, 'a queued deploy is not treated as waiting for a Bullpen release');
   assert.equal(await beckwithTargetOf(h, {}), undefined, 'a deploy is queued');
   assert.deepEqual(await sweepDeploys(h), [TICKET_ID]);
@@ -168,7 +174,7 @@ test('BULLPEN-838: commits Bullpen pushes for a Keg service are deployed once by
   assert.equal(patches(h).at(-1)?.['status'], 'done');
 });
 
-test('BULLPEN-838: a push that is held, or a ticket barred by the time it lands, schedules no deploy', async (t) => {
+test('BULLPEN-838: a push that is held, or a ticket barred by the time it lands, schedules no deploy and stays in review', async (t) => {
   const labels: string[] = [];
   const cases: Array<[string, Partial<FakeOptions>, RegExp]> = [
     ['held', { guardedOutcome: { kind: 'denied', commit: PUSHED, base: '3'.repeat(40), paths: ['scripts/a.sh'], matches: ['scripts/a.sh'] } }, /denied paths/],
@@ -178,7 +184,20 @@ test('BULLPEN-838: a push that is held, or a ticket barred by the time it lands,
     const { h } = await dispatch(t, { overpourDeploy: KEG, ...options });
     assert.deepEqual(scheduledDeploys(h), [], name);
     assert.match(JSON.stringify(patches(h).at(-1)), reason, name);
+    assert.equal(blockerAction(h), 'Leon reviews', name);
+    assert.deepEqual([blockedEvent(h)?.['shipsOnRelease'], blockedEvent(h)?.['cause'] === 'release'], [undefined, false], name);
   }
+});
+
+test('BULLPEN-838: a ticket stays on jonas for coding until a run there finishes after its undeployed push', async (t) => {
+  const labels: string[] = [];
+  const { h, queued } = await dispatch(t, { overpourDeploy: KEG, ticketLabels: labels, onGuardedPush: () => { labels.push('hold'); } });
+  labels.length = 0;
+  assert.equal(await beckwithTargetOf(h, {}), undefined, 'the hold was lifted, but the push is still not deployed');
+  const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH });
+  await h.sup.whenIdle(guard.ok ? guard.runId ?? '' : '');
+  assert.deepEqual([queued.length, h.spawns.length, patches(h).at(-1)?.['status']], [1, 1, 'done']);
+  assert.deepEqual(await beckwithTargetOf(h, {}), { bullpenPushes: true });
 });
 
 test('BULLPEN-838: a ticket Bullpen may not deploy is not sent to beckwith to code on a Keg service', async (t) => {

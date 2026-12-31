@@ -23,6 +23,8 @@ test('BULLPEN-688: a beckwith run on bullpen may not edit what guards beckwith',
   const deniedFor = (name: string): string[] => deniedMatches(guarded, beckwithProjectOf({ name, workbenchProject: name, deploy: { kind: 'keg', kegService: name, deployCommand: [] } } as unknown as ProjectConfig).deniedPaths ?? []);
   assert.deepEqual(deniedFor('bullpen'), guarded);
   assert.deepEqual(deniedFor('workbench'), []);
+  const aliased = beckwithProjectOf({ name: 'renamed', workbenchProject: 'bullpen', deploy: { kind: 'none' } } as ProjectConfig);
+  assert.deepEqual(deniedMatches(guarded, aliased.deniedPaths ?? []), guarded);
 });
 
 test('BULLPEN-771: a beckwith run on bullpen may not edit any path the release risk list names', () => {
@@ -64,6 +66,11 @@ test('BULLPEN-838: no coding goes to beckwith where its commits reach the Jonas 
     ['rules', 'agentconfig', 'push', false],
     ['keg-config', 'keg-config', 'none', false],
     ['kegclaude', 'kegclaude', 'keg', false],
+    ['kegclaude', 'kegclaude', 'push', false],
+    ['renamed', 'bullpen', 'none', false],
+    ['gauntlet', 'gauntlet', 'push', false],
+    ['gauntlet', 'merge-gate', 'none', false],
+    ['merge-gate', 'gauntlet', 'none', false],
   ];
   const placement = new BeckwithPlacement({
     db, projects: cases.map(([name]) => name), guardedReady: true, now: () => now,
@@ -100,4 +107,33 @@ test('BULLPEN-838: an unreadable repository is checked again after 5 minutes and
     now = new Date(now.getTime() + 6 * 60_000);
   }
   assert.deepEqual([checked, offered, warned], [4, [false, false, true, false], [1, 4]]);
+});
+
+test('BULLPEN-838: beckwith commits to a Keg service may not change what its deploy on jonas runs', () => {
+  const run = ['web/scripts/a.js', 'x/deploy/b.yml', 'Makefile', 'api/Makefile', 'release.sh', 'bin/ship', 'a/tools/t.py', 'ops/o.py', 'ship.py', 'infra_tool/push.py', 'cfg/prod.toml'];
+  const project = { name: 'site', workbenchProject: 'site', deploy: { kind: 'keg', kegService: 'site', deployCommand: ['sh', '-c', './ship.py --config=cfg/prod.toml && python infra_tool/push.py'] } } as ProjectConfig;
+  assert.deepEqual(deniedMatches([...run, 'src/app.py'], beckwithProjectOf(project).deniedPaths ?? []), run);
+});
+
+test('BULLPEN-838: a repository check that does not answer leaves the run on jonas', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const db = openDatabase(':memory:');
+  const now = new Date('2026-12-28T12:00:00Z');
+  writeLiveOverride(db, 'sprint', { value: 1, setBy: 'test', setAt: now });
+  const warned: string[] = [];
+  let asked = (): void => undefined;
+  const reached = new Promise<void>((resolve) => { asked = resolve; });
+  const placement = new BeckwithPlacement({
+    db, projects: ['site'], guardedReady: true, now: () => now,
+    runtime: { intake: { readyPollAt: () => now.getTime() } } as unknown as RemoteRuntime,
+    readSecret: async (name) => `${name} value`, isBarred: () => false, isProtected: () => false,
+    readsRepo: () => { asked(); return new Promise<boolean>(() => undefined); }, warn: (_project, message) => warned.push(message),
+  });
+  const project = { name: 'site', repo: 'site', workbenchProject: 'site', deploy: { kind: 'none' } } as ProjectConfig;
+  const checking = placement.checkAccess(project);
+  await reached;
+  t.mock.timers.tick(10_000);
+  await checking;
+  assert.equal(placement.targetFor(project, 'research'), undefined);
+  assert.match(warned.join(), /git ls-remote/);
 });

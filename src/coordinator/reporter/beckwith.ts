@@ -2,10 +2,11 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { WorkbenchTicket } from '../../clients/workbench.js';
 import { githubTokenSecretOf } from '../../config.js';
 import type { GithubTokenSecretName, ProjectConfig } from '../../config.js';
+import { withTimeout } from '../../async.js';
 import { errorMessage } from '../../errors.js';
 import { countActiveAgentRunsOfTarget, countRunningRunsOfTarget } from '../../store/agent-runs.js';
 import { doesBeckwithTakeRuns, liveBeckwithRunLimit } from '../../usage/live-limits.js';
-import { deployScheduledRecently, mayRedeploy, openDeployIntent } from '../deploy-retry.js';
+import { deployScheduledRecently, hasUndeployedPush, mayRedeploy, openDeployIntent } from '../deploy-retry.js';
 import type { RedeployBar } from '../deploy-retry.js';
 import { BECKWITH_REVIEWED_PROJECT_NAMES, deploysAfterBeckwithPush } from './beckwith-projects.js';
 import { isBackingOff } from './container-hold.js';
@@ -20,8 +21,9 @@ const CLAUDE_ENV = 'CLAUDE_CODE_OAUTH_TOKEN';
 const GITHUB_ENV = 'GITHUB_TOKEN';
 const WITHHELD_ENV_PREFIX = 'KEG_';
 const REPO_ACCESS_TTL_MS = 5 * 60_000;
-const INSTRUCTION_WORKBENCH_PROJECTS: ReadonlySet<string> = new Set(['infra', 'agentconfig']);
-const INSTRUCTION_PROJECT = 'keg-config';
+const REPO_ACCESS_TIMEOUT_MS = 10_000;
+const JONAS_CODE_WORKBENCH_PROJECTS: ReadonlySet<string> = new Set(['infra', 'agentconfig', 'gauntlet']);
+const JONAS_CODE_PROJECTS: ReadonlySet<string> = new Set(['keg-config', 'gauntlet']);
 
 type BeckwithSecretName = 'claude-oauth-token-beckwith' | 'github-token-beckwith';
 
@@ -108,13 +110,15 @@ export class BeckwithPlacement {
 
   private mayDeployLater(project: ProjectConfig, ticket: WorkbenchTicket): boolean {
     if (!deploysAfterBeckwithPush(project)) return true;
-    return mayRedeploy(project, ticket, this.deps.isBarred) && !deployScheduledRecently(this.deps.db, ticket.id, this.deps.now());
+    return mayRedeploy(project, ticket, this.deps.isBarred)
+      && !deployScheduledRecently(this.deps.db, ticket.id, this.deps.now())
+      && !hasUndeployedPush(this.deps.db, project.name, ticket.id);
   }
 
   private async canRead(project: ProjectConfig, token: string, warnIfNot: boolean): Promise<boolean> {
     let why = 'git ls-remote with the beckwith token did not succeed';
     try {
-      if (await this.deps.readsRepo(project, token)) return true;
+      if (await withTimeout(this.deps.readsRepo(project, token), REPO_ACCESS_TIMEOUT_MS, 'git ls-remote')) return true;
     } catch (error) {
       why = errorMessage(error);
     }
@@ -130,8 +134,8 @@ export class BeckwithPlacement {
   private takesCode(project: ProjectConfig): boolean {
     if (!this.deps.guardedReady || project.kind === 'docs' || project.sideBranch === true || project.prototype !== undefined) return false;
     if (BECKWITH_REVIEWED_PROJECT_NAMES.has(project.name)) return true;
-    if (project.name === INSTRUCTION_PROJECT || INSTRUCTION_WORKBENCH_PROJECTS.has(project.workbenchProject)) return false;
-    return project.deploy.kind !== 'keg' || (deploysAfterBeckwithPush(project) && !this.deps.isProtected(project));
+    if (this.deps.isProtected(project) || JONAS_CODE_PROJECTS.has(project.name) || JONAS_CODE_WORKBENCH_PROJECTS.has(project.workbenchProject)) return false;
+    return project.deploy.kind !== 'keg' || deploysAfterBeckwithPush(project);
   }
 
   private hasRoom(): boolean {

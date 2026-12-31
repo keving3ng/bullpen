@@ -133,6 +133,8 @@ ${deployAndVerifySteps(project, false, MERGED_CONFIG_CHANGE_RULE)}
 }
 
 function guardedShipRule(project: ProjectConfig): string {
+  if (isWorkbenchProject(project)) return 'Workbench is released separately, outside Bullpen; do not run a deploy command.';
+  if (project.deploy.kind === 'keg' && project.deploy.kegService === SELF_DEPLOY_SERVICE) return 'Bullpen\'s release job ships what it pushes; do not run a deploy command.';
   if (project.deploy.kind === 'push') return 'Merging to main is the deploy; do not run a deploy command.';
   if (project.deploy.kind === 'keg') return 'Bullpen deploys what it pushes, after this run; do not run a deploy command.';
   return 'This project has no deploy; do not run a deploy command.';

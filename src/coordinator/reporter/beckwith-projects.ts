@@ -1,6 +1,7 @@
 import { deliveryModeOf } from '../../config.js';
 import type { ProjectConfig } from '../../config.js';
 import { HIGH_RISK_PATHS } from '../../selfdeploy/risk.js';
+import { deniedPatternProblem } from '../denied-paths.js';
 import { SELF_DEPLOY_SERVICE } from '../../selfdeploy/submit.js';
 
 export const BECKWITH_REVIEWED_PROJECT_NAMES: ReadonlySet<string> = new Set(['bullpen', 'workbench']);
@@ -23,7 +24,17 @@ const BULLPEN_GUARD_PATHS: readonly string[] = [
   'src/usage/live-limits.ts', 'src/live-override-command.ts', 'src/store/live-overrides.ts',
 ];
 
-const JONAS_DEPLOY_PATHS: readonly string[] = ['scripts/**', 'deploy/**'];
+const JONAS_DEPLOY_PATHS: readonly string[] = ['**/scripts/**', '**/deploy/**', '**/Makefile', '**/*.sh', '**/bin/**', '**/tools/**', '**/ops/**'];
+const COMMAND_WORD_BREAK = /[\s;&|()<>"'=]+/;
+const CURRENT_DIR_PREFIX = /^(\.\/)+/;
+
+function isNameablePath(word: string): boolean {
+  return !word.startsWith('-') && !/[*?]/.test(word) && deniedPatternProblem(word) === undefined;
+}
+
+function commandFilesOf(command: readonly string[]): string[] {
+  return command.flatMap((argument) => argument.split(COMMAND_WORD_BREAK)).map((word) => word.replace(CURRENT_DIR_PREFIX, '')).filter(isNameablePath);
+}
 
 export function deploysAfterBeckwithPush(project: ProjectConfig): boolean {
   return project.deploy.kind === 'keg' && project.deploy.kegService !== SELF_DEPLOY_SERVICE
@@ -31,8 +42,9 @@ export function deploysAfterBeckwithPush(project: ProjectConfig): boolean {
 }
 
 function guardPathsOf(project: ProjectConfig): readonly string[] {
-  if (project.name === 'bullpen') return BULLPEN_GUARD_PATHS;
-  return deploysAfterBeckwithPush(project) ? JONAS_DEPLOY_PATHS : [];
+  if (project.name === 'bullpen' || project.workbenchProject === 'bullpen') return BULLPEN_GUARD_PATHS;
+  if (project.deploy.kind !== 'keg' || !deploysAfterBeckwithPush(project)) return [];
+  return [...JONAS_DEPLOY_PATHS, ...commandFilesOf(project.deploy.deployCommand)];
 }
 
 export function beckwithProjectOf(project: ProjectConfig): ProjectConfig {

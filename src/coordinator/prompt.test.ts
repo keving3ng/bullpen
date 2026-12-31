@@ -225,6 +225,17 @@ test('BULLPEN-721: a run whose commits come back from beckwith is told to commit
   assert.doesNotMatch(onJonas, /Never commit a binary file/);
 });
 
+test('BULLPEN-838: a run whose commits Bullpen pushes is told who ships them', () => {
+  const cases: Array<[Partial<ProjectConfig>, RegExp]> = [
+    [{ name: 'workbench', deploy: { kind: 'keg', kegService: 'workbench', deployCommand: ['d'] } }, /Workbench is released separately/],
+    [{ name: 'bullpen', deploy: { kind: 'keg', kegService: 'bullpen', deployCommand: ['d'] } }, /release job ships what it pushes/],
+    [{ deploy: { kind: 'keg', kegService: 'site', deployCommand: ['d'] } }, /Bullpen deploys what it pushes, after this run/],
+  ];
+  for (const [fields, rule] of cases) {
+    assert.match(buildCoordinatorPrompt(TICKET, beckwithProjectOf({ ...PROJECT, ...fields }), DIRECTIVE), rule);
+  }
+});
+
 test('BULLPEN-72: only a reading-list project is told to begin with the list, treat it as a hint and keep output small', () => {
   const trial = buildCoordinatorPrompt(TICKET, { ...PROJECT, readingList: true }, DIRECTIVE);
   assert.match(trial, /begin with its "Start here" entries/);
