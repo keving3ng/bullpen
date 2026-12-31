@@ -2455,13 +2455,14 @@ Holds live in Bullpen's database (`ticket_holds`), not in Leon's memory notes.
 Every `BULLPEN_HEARTBEAT_MINUTES` (job `heartbeat`) Bullpen checks its state in code: the Ready
 candidates of each idle project (Workbench, with the directive and pacer verdicts), stuck runs
 (active with no event for 30 min), runs that ended `blocked`, `finalize_failed`, `timed_out` or
-`setup_failed` since the last heartbeat, Keg service health, and secrets due for rotation. After each beat the
+`setup_failed` since the last heartbeat, Keg service health, secrets due for rotation, and tickets claimed outside Bullpen. After each beat the
 release job (BULLPEN-163, see "Release job" under Self-deploy) looks for unreleased commits on main; the self-deploy
 it may start runs in the background.
 - **Silent unless something appeared.** Leon is woken (a `heartbeat` system turn) only when
   something is new since the last beat: a ticket turning admissible, a ticket reaching the
-  autonomous cap, a newly stuck or badly ended run, an unhealthy service, a failing check or a
-  secret falling due, or a run the beat started itself (below). A disappearance or recovery wakes
+  autonomous cap, a newly stuck or badly ended run, an unhealthy service, a failing check, a
+  secret falling due, a claim whose holder Workbench did not confirm against a sign-in (BULLPEN-840; once per ticket and
+  holder while the claim lasts), or a run the beat started itself (below). A disappearance or recovery wakes
   nobody. A quiet beat makes no model call and sends nothing. Leon's reply is logged by his turn, never sent.
 - **Keep work flowing (BULLPEN-52, amends Decision 3).** On every beat (the overnight kickoff
   included) and right after every run ends, in every band, Bullpen itself starts the top admissible
@@ -2534,7 +2535,7 @@ it may start runs in the background.
   bad endings, ready-queue changes, docs gaps or auto-starts does not wake Leon. The changes are kept and
   reach him on the next beat after the 10 minutes (a run end or the scheduled heartbeat, so at most
   `BULLPEN_HEARTBEAT_MINUTES` later). Anything else wakes him at once: an unhealthy service, a failing check,
-  a stuck run, a due secret, a resource limit, any other bad ending, an unblocked dependency (with #0 off), a newly ready
+  a stuck run, a due secret, a resource limit, an unconfirmed claim, any other bad ending, an unblocked dependency (with #0 off), a newly ready
   P0 ticket and the overnight kickoff. Kevin's own messages do not go through the heartbeat. Kevin
   can `/hold` the ticket or `/revoke 0` (which stops all auto-starts at once). The `heartbeat` event's `payload.started` lists `project:ticket` for each start.
   If that wake fails, the starts are kept in `heartbeat_state` (`unreportedStarts`) and offered again
@@ -2554,7 +2555,7 @@ it may start runs in the background.
   once, with the release job's look first, as on the timer. A run whose container was still ending gets
   another beat when it is settled. A failure is logged as an `error` (`stage: heartbeat_after_restart`).
 - **Failing checks:** each Workbench (`workbench:<project>`) and Keg (`keg:<service>`) call is its
-  own check. A failure logs an `error` event and keeps the last known result; three failures in a
+  own check, and so is the read of claims held outside Bullpen (`claims:outside`). A failure logs an `error` event and keeps the last known result; three failures in a
   row report the check to Leon once; a success resets the count.
 - **Overnight kickoff** (job `overnight-kickoff`, 23:00) runs a heartbeat that always wakes Leon with
   every candidate (after starting idle repos' top tickets, as on any beat).

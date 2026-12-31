@@ -1286,3 +1286,43 @@ test('BULLPEN-343: a heartbeat wake lists an unconfirmed claim, and a failed cla
   assert.equal((await runHeartbeat(failing.deps)).wokeLeon, true);
   assert.match(failing.prompts[0] ?? '', /could not be read just now/);
 });
+
+test('BULLPEN-840: a new unconfirmed claim on a quiet beat wakes Leon once, also across a failed read or a failed wake', async () => {
+  const h = harness();
+  const claim = { ticket: 'P-7', title: 'Some work', holder: 'claude-mac', kind: 'unconfirmed' as const };
+  let read: HeartbeatDeps['foreignClaims'] = async () => [];
+  h.deps.foreignClaims = async () => (await read?.()) ?? [];
+  const change = { kind: 'unconfirmed_claim', ref: 'P-7 held by claude-mac' };
+  const { leon } = h.deps;
+  const steps: [name: string, read: HeartbeatDeps['foreignClaims'], leonFails: boolean, changes: unknown[], wokeLeon: boolean][] = [
+    ['no claims', async () => [], false, [], false],
+    ['confirmed claims only', async () => [{ ...claim, kind: 'foreground' }, { ...claim, holder: 'codex', kind: 'other' }], false, [], false],
+    ['new claim, wake fails', async () => [claim], true, [change], false],
+    ['wake tried again', async () => [claim], false, [change], true],
+    ['same claim', async () => [claim], false, [], false],
+    ['failed read', async () => { throw new Error('workbench down'); }, false, [], false],
+    ['same claim after the failed read', async () => [claim], false, [], false],
+    ['another holder', async () => [{ ...claim, holder: 'codex' }], false, [{ ...change, ref: 'P-7 held by codex' }], true],
+  ];
+  for (const [name, nextRead, leonFails, changes, wokeLeon] of steps) {
+    read = nextRead;
+    h.deps.leon = leonFails ? { handle: async () => { throw new Error('leon down'); } } : leon;
+    const result = await runHeartbeat(h.deps);
+    assert.deepEqual(result, { changes, wokeLeon }, name);
+  }
+  assert.equal(h.prompts.length, 2);
+  assert.match(h.prompts[0] ?? '', /unconfirmed_claim: <untrusted source="workbench">P-7 held by claude-mac<\/untrusted>/);
+  assert.match(h.prompts[0] ?? '', /did not confirm against a sign-in[^\n]*\n- P-7 held by /);
+});
+
+test('BULLPEN-840: a claim reported by a run-end wake is not reported again, and claims that stay unreadable wake Leon once', async () => {
+  const h = harness();
+  h.deps.foreignClaims = async () => [{ ticket: 'P-7', title: 'Some work', holder: 'claude-mac', kind: 'unconfirmed' }];
+  assert.equal((await runHeartbeat(h.deps, { only: ['overpour'] })).wokeLeon, true);
+  assert.equal((await runHeartbeat(h.deps)).wokeLeon, false);
+  h.deps.foreignClaims = async () => { throw new Error('workbench down'); };
+  const woke: boolean[] = [];
+  for (let beat = 0; beat < 4; beat += 1) woke.push((await runHeartbeat(h.deps)).wokeLeon);
+  assert.deepEqual(woke, [false, false, true, false]);
+  assert.match(h.prompts[1] ?? '', /check_failing: claims:outside/);
+});

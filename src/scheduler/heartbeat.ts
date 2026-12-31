@@ -42,10 +42,11 @@ export interface HeartbeatSnapshot {
   secretsDue: string[];
   docsGaps?: string[];
   resourceBreaches?: string[];
+  unconfirmedClaims?: string[];
 }
 
 export type HeartbeatChange = {
-  kind: 'ready_changed' | 'newly_stuck' | 'newly_ended_bad' | 'service_unhealthy' | 'check_failing' | 'secret_due' | 'capped' | 'auto_started' | 'docs_gap' | 'dependency_ready' | 'resource_limit' | 'handoff_ended';
+  kind: 'ready_changed' | 'newly_stuck' | 'newly_ended_bad' | 'service_unhealthy' | 'check_failing' | 'secret_due' | 'capped' | 'auto_started' | 'docs_gap' | 'dependency_ready' | 'resource_limit' | 'handoff_ended' | 'unconfirmed_claim';
   ref: string;
 };
 
@@ -126,6 +127,7 @@ const ENDED_CHECK = 'runs:ended';
 const SECRETS_CHECK = 'secrets';
 const DOCS_GAPS_CHECK = 'docs:gaps';
 const RESOURCE_CHECK = 'runs:resource_limits';
+const CLAIMS_CHECK = 'claims:outside';
 const MAX_BREACH_COMMAND_CHARS = 120;
 const SYSTEM_WAITS: ReadonlySet<string> = new Set([START_UNCHECKED_REASON, ...PACER_DENIALS]);
 const EMPTY_SNAPSHOT: HeartbeatSnapshot = { ready: [], stuck: [], endedBad: [], unhealthy: [], failingChecks: [], secretsDue: [] };
@@ -142,6 +144,7 @@ const CHANGE_SOURCES: Record<HeartbeatChange['kind'], UntrustedSource | undefine
   dependency_ready: 'workbench',
   resource_limit: 'coordinator',
   handoff_ended: 'workbench',
+  unconfirmed_claim: 'workbench',
 };
 const WAKE_HEADERS: Record<WakeReason, string> = {
   heartbeat: '[Heartbeat] Bullpen checked its state in code and found something new since your last wake.',
@@ -162,14 +165,18 @@ function logError(deps: HeartbeatDeps, stage: string, error: unknown): void {
   appendEvent(deps.db, deps.redactor, { actor: HEARTBEAT_ACTOR, kind: 'error', payload: { stage, message: errorMessage(error) } });
 }
 
+function recordCheckFailure(deps: HeartbeatDeps, failures: Record<string, number>, name: string, error: unknown): void {
+  failures[name] = (failures[name] ?? 0) + 1;
+  appendEvent(deps.db, deps.redactor, { actor: HEARTBEAT_ACTOR, kind: 'error', payload: { stage: 'heartbeat', check: name, message: errorMessage(error) } });
+}
+
 async function runCheck<T>(deps: HeartbeatDeps, failures: Record<string, number>, name: string, read: () => Promise<T>, fallback: T): Promise<T> {
   try {
     const value = await read();
     delete failures[name];
     return value;
   } catch (error) {
-    failures[name] = (failures[name] ?? 0) + 1;
-    appendEvent(deps.db, deps.redactor, { actor: HEARTBEAT_ACTOR, kind: 'error', payload: { stage: 'heartbeat', check: name, message: errorMessage(error) } });
+    recordCheckFailure(deps, failures, name, error);
     return fallback;
   }
 }
@@ -284,7 +291,24 @@ function failingChecks(failures: Record<string, number>): string[] {
     .sort();
 }
 
-async function collectState(deps: HeartbeatDeps, now: Date, previous: StoredHeartbeat | undefined, skipped: Map<ProjectConfig, string>, only?: string[]): Promise<StoredHeartbeat> {
+async function collectForeignClaims(deps: HeartbeatDeps, failures: Record<string, number>): Promise<ForeignClaimsRead> {
+  if (deps.foreignClaims === undefined) return [];
+  const claims = await readForeignClaims(deps.foreignClaims, (error) => recordCheckFailure(deps, failures, CLAIMS_CHECK, error));
+  if (claims !== 'unreadable') delete failures[CLAIMS_CHECK];
+  return claims;
+}
+
+function unconfirmedClaimRefs(claims: ForeignClaimsRead, last: string[]): string[] {
+  if (claims === 'unreadable') return last;
+  return claims.filter((claim) => claim.kind === 'unconfirmed').map((claim) => `${claim.ticket} held by ${claim.holder}`);
+}
+
+interface CollectedBeat {
+  collected: StoredHeartbeat;
+  claims: ForeignClaimsRead;
+}
+
+async function collectState(deps: HeartbeatDeps, now: Date, previous: StoredHeartbeat | undefined, skipped: Map<ProjectConfig, string>, only?: string[]): Promise<CollectedBeat> {
   const last = previous?.snapshot ?? EMPTY_SNAPSHOT;
   const failures = { ...(previous?.failures ?? {}) };
   const projects = selectedProjects(deps, only);
@@ -298,13 +322,18 @@ async function collectState(deps: HeartbeatDeps, now: Date, previous: StoredHear
   const breaches = only === undefined
     ? await runCheck(deps, failures, RESOURCE_CHECK, async () => resourceBreaches(deps.db, since), last.resourceBreaches ?? [])
     : last.resourceBreaches ?? [];
+  const claims = await collectForeignClaims(deps, failures);
   const endedOk = failures[ENDED_CHECK] === undefined && failures[RESOURCE_CHECK] === undefined;
-  return {
-    snapshot: { ready, stuck, endedBad, unhealthy, failingChecks: [...failingChecks(failures), ...outagesOf(deps)].sort(), secretsDue, docsGaps, resourceBreaches: breaches },
+  const collected: StoredHeartbeat = {
+    snapshot: {
+      ready, stuck, endedBad, unhealthy, failingChecks: [...failingChecks(failures), ...outagesOf(deps)].sort(), secretsDue, docsGaps, resourceBreaches: breaches,
+      unconfirmedClaims: unconfirmedClaimRefs(claims, last.unconfirmedClaims ?? []),
+    },
     failures,
     endedBadSince: only === undefined && endedOk ? now.toISOString() : since,
     at: now.toISOString(),
   };
+  return { collected, claims };
 }
 
 function endedBadCursor(previous: StoredHeartbeat | undefined, now: Date): string {
@@ -366,6 +395,7 @@ export function diffSnapshots(prev: HeartbeatSnapshot | undefined, next: Heartbe
     ...changesOf('secret_due', appeared(before.secretsDue, next.secretsDue)),
     ...changesOf('docs_gap', appeared(before.docsGaps ?? [], next.docsGaps ?? [])),
     ...changesOf('resource_limit', appeared(before.resourceBreaches ?? [], next.resourceBreaches ?? [])),
+    ...changesOf('unconfirmed_claim', appeared(before.unconfirmedClaims ?? [], next.unconfirmedClaims ?? [])),
   ];
 }
 
@@ -393,7 +423,8 @@ function isSnapshot(value: unknown): value is HeartbeatSnapshot {
     && isStringArray(value['stuck']) && isStringArray(value['unhealthy'])
     && isStringArray(value['failingChecks']) && isStringArray(value['secretsDue'])
     && (value['docsGaps'] === undefined || isStringArray(value['docsGaps']))
-    && (value['resourceBreaches'] === undefined || isStringArray(value['resourceBreaches']));
+    && (value['resourceBreaches'] === undefined || isStringArray(value['resourceBreaches']))
+    && (value['unconfirmedClaims'] === undefined || isStringArray(value['unconfirmedClaims']));
 }
 
 function isAutoStart(value: unknown): value is AutoStart {
@@ -636,6 +667,7 @@ function logHeartbeat(
       secretsDue: snapshot.secretsDue.length,
       docsGaps: (snapshot.docsGaps ?? []).length,
       resourceBreaches: (snapshot.resourceBreaches ?? []).length,
+      unconfirmedClaims: (snapshot.unconfirmedClaims ?? []).length,
       changes: changes.length,
       started: started.map((run) => `${run.project}:${run.ticket}`),
       wokeLeon,
@@ -905,11 +937,6 @@ function hasNewsForLeon(deps: HeartbeatDeps, changes: readonly HeartbeatChange[]
   return changes.some((change) => !handled.includes(change.kind));
 }
 
-async function heartbeatForeignClaims(deps: HeartbeatDeps): Promise<ForeignClaimsRead> {
-  if (deps.foreignClaims === undefined) return [];
-  return readForeignClaims(deps.foreignClaims, (error) => logError(deps, 'foreign_claims', error));
-}
-
 async function beat(deps: HeartbeatDeps, options: HeartbeatOptions): Promise<BeatOutcome> {
   const unblocked = await runUnblockDependencies(deps, options.only);
   const handoffsEnded = await runHandoffRefresh(deps, options.only);
@@ -919,7 +946,7 @@ async function beat(deps: HeartbeatDeps, options: HeartbeatOptions): Promise<Bea
   const previous = readStoredState(deps);
   const skipped = new Map<ProjectConfig, string>();
   const refusals = new Map<string, string>();
-  const collected = await collectState(deps, now, previous, skipped, options.only);
+  const { collected, claims } = await collectState(deps, now, previous, skipped, options.only);
   const started = await autoStart(deps, collected, selectedProjects(deps, options.only), refusals);
   const p0Beat: P0Beat = { state: collected, skipped, startedTickets: new Set(started.map((run) => run.ticket)), refusals };
   await recordP0Waits(deps, selectedProjects(deps, options.only), p0Beat);
@@ -937,7 +964,6 @@ async function beat(deps: HeartbeatDeps, options: HeartbeatOptions): Promise<Bea
   const deferred = wanted && options.alwaysWake !== true && canJoinNextWake(changes, snapshot, previous, now);
   const shouldWake = wanted && !deferred;
   const holds = { holds: listActiveHolds(deps.db, now), tz: deps.tz };
-  const claims = shouldWake ? await heartbeatForeignClaims(deps) : [];
   const wokeLeon = shouldWake ? await wakeLeon(deps, buildWakePrompt(changes, snapshot, options.reason, holds, toReport, claims)) : false;
   const wakeFailed = shouldWake && !wokeLeon;
   const measure = notStartedMeasure(deps, options.only, p0Beat);
