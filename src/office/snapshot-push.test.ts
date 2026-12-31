@@ -43,7 +43,7 @@ interface Setup {
   calls: Call[];
   clock: { now: Date };
   respond: { status: number; fail: boolean };
-  build: { snapshot: () => OfficeSnapshot };
+  build: { snapshot: () => OfficeSnapshot | undefined };
   secretReads: { count: number; fail: boolean };
   sleeps: number[];
   duringFetch: { hook: (() => void) | undefined };
@@ -59,7 +59,7 @@ function setup(): Setup {
   const secretReads = { count: 0, fail: false };
   const sleeps: number[] = [];
   const duringFetch: { hook: (() => void) | undefined } = { hook: undefined };
-  const build = { snapshot: (): OfficeSnapshot => snapshotAt(clock.now) };
+  const build = { snapshot: (): OfficeSnapshot | undefined => snapshotAt(clock.now) };
   const fetchFn = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
     const hook = duringFetch.hook;
     duringFetch.hook = undefined;
@@ -116,6 +116,16 @@ test('an invalid snapshot is never sent and logs one error without values', asyn
   assert.deepEqual(s.calls, []);
   assert.equal(s.secretReads.count, 0);
   assert.deepEqual(errorEvents(s), [{ stage: 'office_snapshot', step: 'validate', problems: 1 }]);
+});
+
+test('BULLPEN-842: nothing is sent or logged until a snapshot can be built, then the next trigger sends it', async () => {
+  const s = setup();
+  s.build.snapshot = () => undefined;
+  await s.push();
+  assert.deepEqual([s.calls, errorEvents(s), s.secretReads.count], [[], [], 0]);
+  s.build.snapshot = () => snapshotAt(s.clock.now);
+  await s.push();
+  assert.equal(s.calls.length, 1);
 });
 
 test('an identical snapshot is not re-sent within 25 minutes, even though generated_at moves', async () => {
