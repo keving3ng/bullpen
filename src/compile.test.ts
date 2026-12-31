@@ -10,8 +10,9 @@ interface Project {
   buildInfo: string;
   emits: { sourceDir: string; outDir: string; otherOutDirs: string[] };
 }
+type Spawn = (command: string, args: string[]) => { status: number | null };
 interface CompileModule {
-  typeCheck(root: string, project: Project, incremental: boolean): number | null;
+  typeCheck(root: string, project: Project, incremental: boolean, spawn?: Spawn): number | null;
 }
 
 const url = pathToFileURL(resolve(import.meta.dirname, '../scripts/compile.mjs')).href;
@@ -73,4 +74,16 @@ test('BULLPEN-689: an incremental build rewrites only what changed and keeps fai
   assert.notEqual(typeCheck(root, PROJECT, true), 0);
   assert.notEqual(typeCheck(root, PROJECT, true), 0, 'the second run must still report the error');
   assert.equal(statSync(join(root, 'dist', 'kept.js')).mtimeMs, untouched);
+});
+
+test('BULLPEN-831: every type check runs with the heap a 3 GB agent container gives Node, and one that outgrows it fails', async () => {
+  const { typeCheck } = (await import(url)) as CompileModule;
+  for (const incremental of [false, true]) {
+    const heapFlags: Array<string | undefined> = [];
+    const status = typeCheck(compiledProject(), PROJECT, incremental, (_command, args) => {
+      heapFlags.push(args[0]);
+      return { status: null };
+    });
+    assert.deepEqual([heapFlags, status], [['--max-old-space-size=1536'], null], `incremental: ${incremental}`);
+  }
 });

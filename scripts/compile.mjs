@@ -6,6 +6,7 @@ import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
+const HEAP_LIMIT_MIB = 1536;
 const OUTPUT_SUFFIX = /(?:\.d\.ts|\.js)(?:\.map)?$/u;
 const tsc = createRequire(import.meta.url).resolve('typescript/bin/tsc');
 
@@ -60,11 +61,12 @@ function forgetStaleBuildInfo(root, { buildInfo, emits }) {
   if (lacksAnOutput(root, emits) || wasEmittedSince(root, emits, statSync(path).mtimeMs)) rmSync(path);
 }
 
-export function typeCheck(root, project, incremental) {
+export function typeCheck(root, project, incremental, spawn = spawnSync) {
   if (project.emits !== undefined) removeOrphanedOutputs(root, project.emits);
   if (incremental) forgetStaleBuildInfo(root, project);
   const cache = incremental ? ['--incremental', '--tsBuildInfoFile', project.buildInfo] : [];
-  return spawnSync(process.execPath, [tsc, '-p', project.config, ...cache], { cwd: root, stdio: 'inherit' }).status;
+  const args = [`--max-old-space-size=${HEAP_LIMIT_MIB}`, tsc, '-p', project.config, ...cache];
+  return spawn(process.execPath, args, { cwd: root, stdio: 'inherit' }).status;
 }
 
 function buildWeb() {
