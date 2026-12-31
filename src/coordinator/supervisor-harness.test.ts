@@ -789,9 +789,10 @@ export function makeHarness(options: FakeOptions): Harness {
     },
     discard: () => undefined,
   };
+  const now = (): Date => options.now ?? new Date('2026-12-01T12:00:00Z');
   const outbox = createWorkbenchOutbox(quietRetries(db));
   const runReports = createRunReports({
-    db, outbox, now: () => options.now ?? new Date('2026-12-01T12:00:00Z'),
+    db, outbox, now,
     onError: (message) => { throw new Error(message); },
     reporter: () => ({ report: async (report) => { options.runReports?.push(report); } }),
   });
@@ -819,7 +820,7 @@ export function makeHarness(options: FakeOptions): Harness {
     workbench: options.recordVersions === true ? (agent: string) => recordingOwnVersions(fakeWb(agent), db, () => new Date()) : fakeWb,
     audit: () => audit,
     runReports,
-    usageRows: createUsageRowSink({ db, outbox, poster: undefined }),
+    usageRows: createUsageRowSink({ db, outbox, poster: undefined, now }),
     getSecret: async (name: SecretName) => {
       const reads = (secretReads.get(name) ?? 0) + 1;
       secretReads.set(name, reads);
@@ -833,7 +834,7 @@ export function makeHarness(options: FakeOptions): Harness {
     git: options.git ?? makeFakeGit(gitCalls, options.failToolClone === true, options.onGit, options.gitResult),
     trustedGit: makeFakeGit(gitCalls, false, options.onGit, options.gitResult, true),
     spawnClaude,
-    now: () => options.now ?? new Date('2026-12-01T12:00:00Z'),
+    now,
     heartbeatMs: options.heartbeatMs ?? 60_000,
     maxRunMs: options.maxRunMs ?? 60_000,
     killGraceMs: options.killGraceMs ?? 2_000,
