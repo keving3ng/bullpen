@@ -110,8 +110,8 @@ test('BULLPEN-838: an unreadable repository is checked again after 5 minutes and
 });
 
 test('BULLPEN-838: beckwith commits to a Keg service may not change what its deploy on jonas runs', () => {
-  const run = ['web/scripts/a.js', 'x/deploy/b.yml', 'Makefile', 'api/Makefile', 'GNUmakefile', 'api/makefile', 'build.mk', 'justfile', 'Taskfile.yml', 'web/app/deep.py', 'release.sh', 'bin/ship', 'a/tools/t.py', 'ops/o.py', 'ship.py', 'infra_tool/push.py', 'cfg/prod.toml'];
-  const project = { name: 'site', workbenchProject: 'site', deploy: { kind: 'keg', kegService: 'site', deployCommand: ['sh', '-c', './ship.py --config=cfg/prod.toml && python infra_tool/push.py && cd web && make'] } } as ProjectConfig;
+  const run = ['web/scripts/a.js', 'x/deploy/b.yml', 'Makefile', 'api/Makefile', 'GNUmakefile', 'api/makefile', 'build.mk', 'justfile', 'a/Justfile', 'taskfile.dist.yml', 'Taskfile.yml', 'web/app/deep.py', 'release.sh', 'bin/ship', 'a/tools/t.py', 'ops/o.py', 'ship.py', 'infra_tool/push.py', 'cfg/prod.toml'];
+  const project = { name: 'site', workbenchProject: 'site', deploy: { kind: 'keg', kegService: 'site', deployCommand: ['sh', '-c', './ship.py --config=cfg/prod.toml && python infra_tool/push.py && cd ./web/ && make'] } } as ProjectConfig;
   assert.deepEqual(deniedMatches([...run, 'src/app.py'], beckwithProjectOf(project).deniedPaths ?? []), run);
 });
 

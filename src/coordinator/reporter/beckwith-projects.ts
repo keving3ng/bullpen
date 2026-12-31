@@ -1,3 +1,4 @@
+import { posix } from 'node:path';
 import { deliveryModeOf } from '../../config.js';
 import type { ProjectConfig } from '../../config.js';
 import { HIGH_RISK_PATHS } from '../../selfdeploy/risk.js';
@@ -24,16 +25,16 @@ const BULLPEN_GUARD_PATHS: readonly string[] = [
   'src/usage/live-limits.ts', 'src/live-override-command.ts', 'src/store/live-overrides.ts',
 ];
 
-const JONAS_DEPLOY_PATHS: readonly string[] = ['**/scripts/**', '**/deploy/**', '**/Makefile', '**/makefile', '**/GNUmakefile', '**/*.mk', '**/justfile', '**/Taskfile.yml', '**/Taskfile.yaml', '**/*.sh', '**/bin/**', '**/tools/**', '**/ops/**'];
+const JONAS_DEPLOY_PATHS: readonly string[] = ['**/scripts/**', '**/deploy/**', '**/Makefile', '**/makefile', '**/GNUmakefile', '**/*.mk', '**/justfile', '**/Justfile', '**/.justfile', '**/*.just', '**/Taskfile*.yml', '**/Taskfile*.yaml', '**/taskfile*.yml', '**/taskfile*.yaml', '**/*.sh', '**/bin/**', '**/tools/**', '**/ops/**'];
 const COMMAND_WORD_BREAK = /[\s;&|()<>"'=]+/;
-const CURRENT_DIR_PREFIX = /^(\.\/)+/;
+const TRAILING_SLASH = /\/$/;
 
 function isNameablePath(word: string): boolean {
   return !word.startsWith('-') && !/[*?]/.test(word) && deniedPatternProblem(word) === undefined;
 }
 
 function commandFilesOf(command: readonly string[]): string[] {
-  return command.flatMap((argument) => argument.split(COMMAND_WORD_BREAK)).map((word) => word.replace(CURRENT_DIR_PREFIX, '')).filter(isNameablePath).flatMap((word) => [word, `${word}/**`]);
+  return command.flatMap((argument) => argument.split(COMMAND_WORD_BREAK)).map((word) => posix.normalize(word).replace(TRAILING_SLASH, '')).filter(isNameablePath).flatMap((word) => [word, `${word}/**`]);
 }
 
 export function deploysAfterBeckwithPush(project: ProjectConfig): boolean {
