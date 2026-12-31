@@ -60,6 +60,13 @@ export function redeployedRecently(db: DatabaseSync, ticketId: string, commit: s
     AND (ts >= ? OR json_extract(payload, '$.commit') = ?) LIMIT 1`).get(ticketId, since, commit) !== undefined;
 }
 
+export function deployScheduledRecently(db: DatabaseSync, ticketId: string, now: Date): boolean {
+  const since = new Date(now.getTime() - DEPLOY_RETRY_WINDOW_MS).toISOString();
+  return db.prepare(`SELECT 1 AS hit FROM events WHERE ticket = ? AND ts >= ?
+    AND ((kind = 'blocked' AND json_extract(payload, '$.deployRetryCommit') IS NOT NULL)
+      OR (kind = 'ticket_decision' AND json_extract(payload, '$.source') = '${SOURCE}' AND json_extract(payload, '$.result') = '${INTENT}')) LIMIT 1`).get(ticketId, since) !== undefined;
+}
+
 export interface OpenDeployIntent {
   pending: DeployPending;
   recordedAtMs: number;

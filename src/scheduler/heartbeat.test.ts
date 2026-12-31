@@ -1257,6 +1257,23 @@ test('BULLPEN-657: with the local run limit reached, the queue still starts a ti
   assert.deepEqual(spy.calls.map((call) => call.ticket), ['P-2']);
 });
 
+test('BULLPEN-838: with the local run limit reached, the queue asks whether beckwith can read the repository before it offers a ticket', async () => {
+  for (const readable of [true, false]) {
+    const h = harness({ world: emptyWorld(DAYTIME_NOW) });
+    const spy = withDispatcher(h);
+    h.world.active.push(activeRun('run-0', 'vivisualizer', 'V-0', DAYTIME_NOW));
+    const known = new Set<string>();
+    h.deps.supervisor = {
+      ...h.deps.supervisor,
+      checkBeckwithAccess: async (project) => { if (readable) known.add(project.name); },
+      beckwithTargetFor: (project) => (known.has(project.name) ? { bullpenPushes: false } : undefined),
+    };
+    h.world.ready = { pour: [{ ...ticket('P-2', 'pour', 2), workType: 'research' }] };
+    await runHeartbeat(h.deps);
+    assert.deepEqual(spy.calls.map((call) => call.ticket), readable ? ['P-2'] : [], `readable ${readable}`);
+  }
+});
+
 test('BULLPEN-832: with usage unknown, a run on beckwith counts when the queue asks whether beckwith may take another', async () => {
   const cases: Array<[RunSummary[], string[]]> = [
     [[], ['P-2']],

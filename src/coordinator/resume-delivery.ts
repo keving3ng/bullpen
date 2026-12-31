@@ -37,6 +37,7 @@ export interface ResumedRun {
   claimToken: string;
   worktree: string | null;
   returnedBundle?: string | undefined;
+  hasNothingToPush?: boolean;
 }
 
 export type Continuation = { kind: 'decision'; decision: Decision } | { kind: 'watching' };
@@ -52,6 +53,7 @@ export interface ResumeDeliveryHost {
   listRemoteRefs: (project: ProjectConfig) => Promise<Map<string, string>>;
   changesOnMain: (project: ProjectConfig, base: string, head: string) => Promise<unknown>;
   guardedDelivery: () => GuardedDeliveryHost;
+  shipReturned: (run: ResumedRun, decision: Decision) => Promise<Decision>;
   guardedGit: (project: ProjectConfig) => GitRunner;
   heldBranch: (ticketId: string) => string;
   live: Pick<LiveDelivery, 'settle'>;
@@ -135,9 +137,10 @@ async function deliveredDecision(host: ResumeDeliveryHost, run: ResumedRun, begu
   const saved = readRunFact(host.db, run.runId, 'deliveredDecision');
   if (saved.known) return saved.value as Decision;
   if (host.isSelfDeployProject(run.project.name)) return unfinished();
-  if (begun.kind !== 'done' || !hasGuardedPush(run.project)) return begun;
+  if (begun.kind !== 'done' || !hasGuardedPush(run.project) || run.hasNothingToPush === true) return begun;
   if ((await workbenchOf(host, run).getTicket(run.ticketId)).status !== HELD_STATUS) return unfinished();
-  return pushOrFinishPush(host, run, begun);
+  const pushed = await pushOrFinishPush(host, run, begun);
+  return run.returnedBundle === undefined ? pushed : host.shipReturned(run, pushed);
 }
 
 export async function recoverPush(host: ResumeDeliveryHost, run: ResumedRun, begun: Decision): Promise<Decision> {

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { ProjectConfig } from '../../config.js';
 import { HIGH_RISK_PATHS, riskCategories } from '../../selfdeploy/risk.js';
+import { isProtectedProject } from '../../dispatch-authority.js';
 import { deniedMatches } from '../denied-paths.js';
 import { openDatabase } from '../../store/db.js';
 import { writeLiveOverride } from '../../store/live-overrides.js';
@@ -19,7 +20,7 @@ test('BULLPEN-688: a beckwith run on bullpen may not edit what guards beckwith',
     'src/app.ts', 'src/config.ts', 'src/models.ts', 'src/model-roles.ts', 'src/untrusted.ts', 'src/coordinator/supervisor.ts', 'scripts/run-tests.mjs',
     'src/main.ts', 'src/isolation.ts', 'src/coordinator/git.ts', 'src/coordinator/env.ts', 'src/coordinator/dispatch-eligibility.ts', 'src/coordinator/reporter/intake.ts', 'src/coordinator/reporter/intake-listener.ts', 'src/coordinator/reporter/files.ts', 'src/store/redact.ts',
     'src/usage/live-limits.ts', 'src/live-override-command.ts', 'src/store/live-overrides.ts', 'src/owner-router.ts', 'src/telegram.ts'];
-  const deniedFor = (name: string): string[] => deniedMatches(guarded, beckwithProjectOf({ name } as ProjectConfig).deniedPaths ?? []);
+  const deniedFor = (name: string): string[] => deniedMatches(guarded, beckwithProjectOf({ name, workbenchProject: name, deploy: { kind: 'keg', kegService: name, deployCommand: [] } } as unknown as ProjectConfig).deniedPaths ?? []);
   assert.deepEqual(deniedFor('bullpen'), guarded);
   assert.deepEqual(deniedFor('workbench'), []);
 });
@@ -35,12 +36,68 @@ test('BULLPEN-771: a beckwith run on bullpen may not edit any path the release r
   assert.deepEqual(deniedMatches(highRisk, beckwithProjectOf({ name: 'bullpen' } as ProjectConfig).deniedPaths ?? []), highRisk);
 });
 
-test('BULLPEN-688: a bullpen or workbench coding ticket goes to beckwith for Bullpen to push, despite its deploy', () => {
+test('BULLPEN-688: a bullpen or workbench coding ticket goes to beckwith for Bullpen to push, despite its deploy', async () => {
   const db = openDatabase(':memory:');
   const now = new Date('2026-12-28T12:00:00Z');
   writeLiveOverride(db, 'sprint', { value: 1, setBy: 'test', setAt: now });
   const runtime = { intake: { readyPollAt: () => now.getTime() } } as unknown as RemoteRuntime;
-  const placement = new BeckwithPlacement({ db, projects: beckwithNamesOf(['gauntlet']), guardedReady: true, runtime, readSecret: async () => undefined, now: () => now });
-  const targetOf = (name: string): unknown => placement.targetFor({ name, deploy: { kind: 'keg' } } as ProjectConfig, 'planned');
-  assert.deepEqual([targetOf('bullpen'), targetOf('workbench'), targetOf('gauntlet')], [{ bullpenPushes: true }, { bullpenPushes: true }, undefined]);
+  const placement = new BeckwithPlacement({
+    db, projects: beckwithNamesOf(['keg-config']), guardedReady: true, runtime, now: () => now,
+    readSecret: async (name) => `${name} value`, isBarred: () => false, isProtected: () => false, readsRepo: async () => true, warn: () => undefined,
+  });
+  const targetOf = async (name: string): Promise<unknown> => {
+    const project = { name, repo: name, deploy: { kind: 'keg' } } as ProjectConfig;
+    await placement.checkAccess(project);
+    return placement.targetFor(project, 'planned');
+  };
+  assert.deepEqual([await targetOf('bullpen'), await targetOf('workbench'), await targetOf('keg-config')], [{ bullpenPushes: true }, { bullpenPushes: true }, undefined]);
+});
+
+test('BULLPEN-838: no coding goes to beckwith where its commits reach the Jonas server, agent instructions or a protected Keg service', async () => {
+  const db = openDatabase(':memory:');
+  const now = new Date('2026-12-28T12:00:00Z');
+  writeLiveOverride(db, 'sprint', { value: 1, setBy: 'test', setAt: now });
+  const cases: Array<[string, string, ProjectConfig['deploy']['kind'], boolean]> = [
+    ['site', 'site', 'push', true],
+    ['jem', 'jem', 'keg', true],
+    ['shared', 'infra', 'none', false],
+    ['rules', 'agentconfig', 'push', false],
+    ['keg-config', 'keg-config', 'none', false],
+    ['kegclaude', 'kegclaude', 'keg', false],
+  ];
+  const placement = new BeckwithPlacement({
+    db, projects: cases.map(([name]) => name), guardedReady: true, now: () => now,
+    runtime: { intake: { readyPollAt: () => now.getTime() } } as unknown as RemoteRuntime,
+    readSecret: async (name) => `${name} value`, isBarred: () => false, isProtected: isProtectedProject, readsRepo: async () => true, warn: () => undefined,
+  });
+  for (const [name, workbenchProject, kind, codes] of cases) {
+    const project = { name, repo: name, workbenchProject, deploy: { kind, kegService: name, deployCommand: [] } } as unknown as ProjectConfig;
+    await placement.checkAccess(project);
+    assert.deepEqual(placement.targetFor(project, 'planned'), codes ? { bullpenPushes: true } : undefined, name);
+    assert.deepEqual(placement.targetFor(project, 'research'), { bullpenPushes: false }, name);
+  }
+});
+
+test('BULLPEN-838: an unreadable repository is checked again after 5 minutes and warned about once until it reads again', async () => {
+  const db = openDatabase(':memory:');
+  let now = new Date('2026-12-28T12:00:00Z');
+  writeLiveOverride(db, 'sprint', { value: 1, setBy: 'test', setAt: now });
+  const answers = [false, false, true, false];
+  const warned: number[] = [];
+  let checked = 0;
+  const placement = new BeckwithPlacement({
+    db, projects: ['site'], guardedReady: true, now: () => now,
+    runtime: { intake: { readyPollAt: () => now.getTime() } } as unknown as RemoteRuntime,
+    readSecret: async (name) => `${name} value`, isBarred: () => false, isProtected: () => false,
+    readsRepo: async () => answers[checked++] === true, warn: () => warned.push(checked),
+  });
+  const project = { name: 'site', repo: 'site', workbenchProject: 'site', deploy: { kind: 'none' } } as ProjectConfig;
+  const offered: boolean[] = [];
+  for (const _answer of answers) {
+    await placement.checkAccess(project);
+    await placement.checkAccess(project);
+    offered.push(placement.targetFor(project, 'research') !== undefined);
+    now = new Date(now.getTime() + 6 * 60_000);
+  }
+  assert.deepEqual([checked, offered, warned], [4, [false, false, true, false], [1, 4]]);
 });

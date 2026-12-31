@@ -88,7 +88,7 @@ import { spawnRemoteClaude } from './reporter/remote-attempt.js';
 import type { RemoteAttemptInput, RemoteRuntime } from './reporter/remote-attempt.js';
 import { BeckwithPlacement } from './reporter/beckwith.js';
 import type { BeckwithTarget } from './reporter/beckwith.js';
-import { beckwithProjectOf } from './reporter/beckwith-projects.js';
+import { beckwithProjectOf, deploysAfterBeckwithPush } from './reporter/beckwith-projects.js';
 import { BECKWITH, JONAS } from './reporter/launchers.js';
 import { localRuns } from '../repo-limit.js';
 import { applyFiles, buildWorkspace } from './reporter/container-files.js';
@@ -149,7 +149,7 @@ import {
 import type { RunPaths } from './paths.js';
 import { buildCoordinatorPrompt, limitsSection } from './prompt.js';
 import { configChangeResumeNote, waitersOf } from './config-change.js';
-import { awaitsPullRequest, deployIntentFor, deploysOnMerge } from './merge-deploy.js';
+import { awaitsPullRequest, deployIntentFor, deploysOnMerge, pushDeployDecision, undeployedPush } from './merge-deploy.js';
 import type { DeployIntent } from './merge-deploy.js';
 import { activeDeployRetry, closeDeployIntent, deployRetryResumeNote, mayRedeploy, recordDeployReport } from './deploy-retry.js';
 import type { DeployPending } from './deploy-retry.js';
@@ -167,6 +167,7 @@ import type { SelfDeployRecord, SelfDeployStep } from './self-deploy-record.js';
 import { SELF_DEPLOY_SERVICE } from '../selfdeploy/submit.js';
 import type { SelfDeployStatus } from '../selfdeploy/submit.js';
 import { readResult, readResultFile } from './result.js';
+import type { ResultRead } from './result.js';
 import { reportRunFailure } from './run-diagnostic.js';
 import type { ResultFailure } from './run-diagnostic.js';
 import { RunUsage } from './run-usage.js';
@@ -607,9 +608,10 @@ interface RunningRow {
   self_deploy_id: string | null;
   self_deploy_commit: string | null;
   bullpen_pushes: number | null;
+  launcher_target: string | null;
 }
 
-const RUNNING_ROW_COLUMNS = 'id, project, ticket, claim_token, worktree, self_deploy_id, self_deploy_commit, bullpen_pushes';
+const RUNNING_ROW_COLUMNS = 'id, project, ticket, claim_token, worktree, self_deploy_id, self_deploy_commit, bullpen_pushes, launcher_target';
 
 const TICKET_CHANGED_STATUS = 'ticket_changed';
 
@@ -719,6 +721,10 @@ export class Supervisor {
     return new BeckwithPlacement({
       db, now, runtime: containerRuns, projects: beckwithNamesOf(config.beckwithProjects ?? []),
       guardedReady: config.coordUser !== undefined && config.guardedCoordUser !== undefined, readSecret: (name) => this.savedSecret(name),
+      isBarred: (project, ticket) => isBarredFromRedeploy(project, ticket, this.deps.config.projects),
+      isProtected: isProtectedProject,
+      readsRepo: (project, token) => this.readsRepo(project, token),
+      warn: (project, message) => this.event('warn', { project, payload: { stage: 'beckwith', message } }),
     });
   }
 
@@ -726,8 +732,17 @@ export class Supervisor {
     return localRuns(this.activeRuns()).length;
   }
 
-  beckwithTargetFor(project: ProjectConfig, workType: string | undefined): BeckwithTarget | undefined {
-    return this.beckwith.targetFor(project, workType);
+  beckwithTargetFor(project: ProjectConfig, workType: string | undefined, ticket?: WorkbenchTicket): BeckwithTarget | undefined {
+    return this.beckwith.targetFor(project, workType, ticket);
+  }
+
+  async checkBeckwithAccess(project: ProjectConfig): Promise<void> {
+    await this.beckwith.checkAccess(project);
+  }
+
+  private async readsRepo(project: ProjectConfig, token: string): Promise<boolean> {
+    const gitEnv = buildHardenedGitAuthEnv(token, this.deps.config.dataDir);
+    return (await this.trustedGit(['ls-remote', project.repo, DOCS_MAIN_REF], this.deps.config.dataDir, gitEnv)).code === 0;
   }
 
   private async placeOnBeckwith(input: DispatchRequest): Promise<BeckwithTarget | undefined> {
@@ -737,9 +752,8 @@ export class Supervisor {
     const warn = (message: string): void => this.event('warn', { ...fields, payload: { stage: 'beckwith', message } });
     try {
       const ticket = await this.deps.workbench(coordinatorAgent(input.project, input.ticket)).getTicket(input.ticket);
-      if (this.deployIntent(input, ticket)?.granted === true) return undefined;
       if ((await this.pacerRefusal(input, { skipConcurrency: true, activeRuns: this.activeRuns().length })) !== undefined) return undefined;
-      return await this.beckwith.place(project, ticket.workType, warn);
+      return await this.beckwith.place(project, ticket, warn);
     } catch (error) {
       warn(`could not decide whether beckwith may take the run: ${errorMessage(error)}`);
       return undefined;
@@ -1892,6 +1906,21 @@ export class Supervisor {
     return { child, agentRunId, started: () => attempt.started, finish };
   }
 
+  private async shipReturned(run: { project: ProjectConfig; ticketId: string }, decision: Decision): Promise<Decision> {
+    const { project, ticketId } = run;
+    if (decision.kind !== 'done' || !deploysAfterBeckwithPush(project)) return awaitingRelease(project, decision);
+    const commit = decision.result.evidence.commit;
+    let ticket: WorkbenchTicket;
+    try {
+      ticket = await this.deps.workbench(coordinatorAgent(project.name, ticketId)).getTicket(ticketId);
+    } catch (error) {
+      this.event('error', { project: project.name, ticket: ticketId, payload: { stage: 'beckwith_deploy', message: errorMessage(error) } });
+      return undeployedPush(`Bullpen could not read the ticket. Deploy it by hand.\nDetails: commit ${commit ?? 'unknown'}`);
+    }
+    const isBarred = (candidate: ProjectConfig, held: WorkbenchTicket): boolean => isBarredFromRedeploy(candidate, held, this.deps.config.projects);
+    return pushDeployDecision({ project, ticket, commit }, isBarred, { db: this.deps.db, now: this.deps.now() });
+  }
+
   private async deliverRun(run: ActiveRun, ended: Decision, endHeartbeat: () => Promise<boolean>): Promise<void> {
     if (run.unconfirmedContainer !== undefined) {
       await this.finish(run, (await endHeartbeat()) ? { kind: 'lost_claim' } : ended);
@@ -1908,10 +1937,11 @@ export class Supervisor {
       return;
     }
     const reached = end.kind === 'await' ? decision : end.decision;
-    const attempted = hasGuardedPush(run.project) && reached.kind === 'done' && run.deliveryStop === undefined ? await this.pushGuarded(run, reached) : reached;
+    const hasNothingToPush = run.beckwith?.bullpenPushes === false;
+    const attempted = hasGuardedPush(run.project) && !hasNothingToPush && reached.kind === 'done' && run.deliveryStop === undefined ? await this.pushGuarded(run, reached) : reached;
     const pushed = run.deliveryStop ?? attempted;
     run.deliveryCommitted = true;
-    const shipped = bullpenPushes ? awaitingRelease(run.project, pushed) : pushed;
+    const shipped = bullpenPushes ? await this.shipReturned(run, pushed) : pushed;
     const delivered = hasGuardedPush(run.project) ? await this.fileRequestedProposal(run, shipped) : shipped;
     this.saveFact(run, 'deliveredDecision', delivered);
     if (delivered.kind === 'done' && awaitsPullRequest(this.deps.db, run.project, run.runId)) {
@@ -2406,7 +2436,7 @@ export class Supervisor {
   private saveResultLeft(run: ActiveRun): void {
     if (run.termination?.kind === 'shutdown') return;
     const { resultFile } = run.paths;
-    const snapshot = { exists: existsSync(resultFile), read: readResultFile(resultFile) };
+    const snapshot = { exists: existsSync(resultFile), read: this.readRunResult(run) };
     saveAttemptResult(this.deps.db, this.deps.redactor, run.runId, run.attemptsSaved, snapshotFields(snapshot));
   }
 
@@ -2430,8 +2460,15 @@ export class Supervisor {
     return verdict;
   }
 
-  private passFromResult(run: ActiveRun): ModelPass {
+  private readRunResult(run: ActiveRun): ResultRead {
     const read = readResultFile(run.paths.resultFile);
+    if (run.beckwith === undefined || read.result === undefined) return read;
+    const { deploy_failure: _neverDeploys, ...result } = read.result;
+    return { result };
+  }
+
+  private passFromResult(run: ActiveRun): ModelPass {
+    const read = this.readRunResult(run);
     const { result } = read;
     run.resultFailure = result !== undefined ? undefined : { kind: existsSync(run.paths.resultFile) ? 'malformed_result' : 'no_result' };
     run.proposal = result?.proposal;
@@ -2445,7 +2482,7 @@ export class Supervisor {
 
   private mayRedeployRun(run: ActiveRun): boolean {
     const isBarred = (project: ProjectConfig, ticket: WorkbenchTicket): boolean => isBarredFromRedeploy(project, ticket, this.deps.config.projects);
-    return run.ticket !== undefined && mayRedeploy(run.project, run.ticket, isBarred) && activeHold(this.deps.db, run.ticketId, this.deps.now()) === undefined;
+    return run.beckwith === undefined && run.ticket !== undefined && mayRedeploy(run.project, run.ticket, isBarred) && activeHold(this.deps.db, run.ticketId, this.deps.now()) === undefined;
   }
 
   private recordPlainSummary(run: ActiveRun, plain: CoordinatorResult['plain']): void {
@@ -3040,7 +3077,7 @@ export class Supervisor {
     const deadlockNote = this.deps.config.actThenTell ? deadlockPromptNote(this.deps.db, ticket.id) : '';
     const depsNote = run.depsReady ? DEPS_READY_NOTE : '';
     const visualNote = !run.visualAllowed && run.model !== undefined && !isOpusModel(run.model) ? CHEAPER_MODEL_VISUAL_NOTE : '';
-    const resumeNote = configChangeResumeNote(this.deps.db, ticket.id) + deployRetryResumeNote(deploysOnMerge(run.project) ? run.deployOnly : activeDeployRetry(this.deps.db, ticket.id)) + (run.deployOnly === undefined ? gauntletFixNote(this.deps.db, ticket.id) : '');
+    const resumeNote = configChangeResumeNote(this.deps.db, ticket.id) + deployRetryResumeNote(run.deployOnly ?? (deploysOnMerge(run.project) ? undefined : activeDeployRetry(this.deps.db, ticket.id))) + (run.deployOnly === undefined ? gauntletFixNote(this.deps.db, ticket.id) : '');
     const base = buildCoordinatorPrompt(ticket, run.project, run.directive, this.deps.config.liveCheck, this.mayRedeployRun(run), run.deployOnly !== undefined) + this.lessonNote(run) + run.assumptionNote + this.limitsNote(run, budgetUsd) + visualNote + depsNote + deadlockNote + resumeNote + reworkPromptNote(this.deps.db, ticket.id) + priorNote;
     const restarted = run.restartNote === undefined ? base : `${base}\n${RESTART_HEADING}\n${RESTART_PREAMBLE} Why: ${run.restartNote}\n`;
     const prompt = run.modelRetryNote === undefined ? restarted : `${restarted}\n${MODEL_RETRY_HEADING}\n${MODEL_RETRY_PREAMBLE} ${fenceUntrusted('coordinator', run.modelRetryNote)}\n`;
@@ -3594,6 +3631,7 @@ export class Supervisor {
       listRemoteRefs: (project) => this.listRemoteRefs(project),
       changesOnMain: (project, base, head) => this.changesOnMain(project, base, head),
       guardedDelivery: () => this.guardedDeliveryHost(),
+      shipReturned: (run, decision) => this.shipReturned(run, decision),
       guardedGit: (project) => this.runnersFor(sandboxOf(project)).git,
       heldBranch: heldBranchFor,
       live: this.live,
@@ -3606,7 +3644,7 @@ export class Supervisor {
     const named = this.deps.config.projects.find((candidate) => candidate.name === row.project);
     const project = named !== undefined && row.bullpen_pushes === 1 ? beckwithProjectOf(named) : named;
     if (!saved.continues || project === undefined || row.claim_token === null) return this.endResumed(row, saved.continues ? { kind: 'blocked', reason: UNFINISHED_REASON } : saved.decision, saved.written);
-    const run: ResumedRun = { runId: row.id, ticketId: row.ticket, project, claimToken: row.claim_token, worktree: row.worktree, returnedBundle: row.bullpen_pushes === 1 ? this.returnedBundlePath(row.id) : undefined };
+    const run: ResumedRun = { runId: row.id, ticketId: row.ticket, project, claimToken: row.claim_token, worktree: row.worktree, returnedBundle: row.bullpen_pushes === 1 ? this.returnedBundlePath(row.id) : undefined, hasNothingToPush: row.launcher_target === BECKWITH && row.bullpen_pushes !== 1 };
     const host = this.resumeDeliveryHost();
     const recovered = recoverPush(host, run, saved.decision);
     const waitsForReview = run.returnedBundle !== undefined;

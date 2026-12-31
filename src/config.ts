@@ -5,7 +5,6 @@ import type { FactoryPhase } from './audit/phase.js';
 import type { GrantPeriod } from './usage/credit-window.js';
 import type { FailoverCaps } from './usage/failover.js';
 import { isIP } from 'node:net';
-import { BECKWITH_REFUSED_PROJECTS, BECKWITH_REFUSED_WORKBENCH_PROJECTS } from './coordinator/reporter/beckwith-projects.js';
 import { assertBindRange, isWildcardHost, sourceAllowlist } from './coordinator/reporter/source-allowlist.js';
 import { errorMessage } from './errors.js';
 import { z } from 'zod';
@@ -760,26 +759,34 @@ function runsInAnyContainer(project: ProjectConfig): boolean {
   return sandboxOf(project) === 'coord' && project.deploy.kind !== 'keg';
 }
 
+const EVERY_BECKWITH_PROJECT = 'all';
+
 function mayRunOnBeckwith(project: ProjectConfig): boolean {
-  return runsInAnyContainer(project) && !BECKWITH_REFUSED_PROJECTS.has(project.name) && !BECKWITH_REFUSED_WORKBENCH_PROJECTS.has(project.workbenchProject);
+  return project.prototype === undefined;
 }
 
-function requireListable(variable: string, names: readonly string[], projects: readonly ProjectConfig[], usable: (project: ProjectConfig) => boolean): void {
+function beckwithNamesListed(value: string | undefined, projects: readonly ProjectConfig[]): string[] {
+  const listed = parseCommaList(value);
+  if (listed.length !== 1 || listed[0] !== EVERY_BECKWITH_PROJECT) return listed;
+  return projects.filter(mayRunOnBeckwith).map((project) => project.name);
+}
+
+function requireListable(variable: string, refused: string, names: readonly string[], projects: readonly ProjectConfig[], usable: (project: ProjectConfig) => boolean): void {
   const unusable = names.filter((name) => !projects.some((project) => project.name === name && usable(project)));
-  if (unusable.length > 0) throw new ConfigError(`${variable} names unknown, guarded, prototype, Keg-deployed or refused projects: ${unusable.join(', ')}`);
+  if (unusable.length > 0) throw new ConfigError(`${variable} names ${refused} projects: ${unusable.join(', ')}`);
 }
 
 function containerSettings(values: ContainerValues, projects: readonly ProjectConfig[]): Pick<AppConfig, 'containerProjects' | 'beckwithProjects' | 'agentPort' | 'agentBind' | 'agentSources' | 'agentEndedRuns'> {
   const containerProjects = parseCommaList(values.BULLPEN_CONTAINER_PROJECTS);
-  const beckwithProjects = parseCommaList(values.BULLPEN_BECKWITH_PROJECTS);
+  const beckwithProjects = beckwithNamesListed(values.BULLPEN_BECKWITH_PROJECTS, projects);
   const ended = parseCommaList(values.BULLPEN_AGENT_ENDED_RUNS);
   const required = containerProjects.length > 0 || beckwithProjects.length > 0 || values.BULLPEN_AGENT_PORT !== undefined;
   const listener = {
     ...listenerSettings(values, required),
     ...(ended.length === 0 ? {} : { agentEndedRuns: ended }),
   };
-  requireListable('BULLPEN_CONTAINER_PROJECTS', containerProjects, projects, runsInAnyContainer);
-  requireListable('BULLPEN_BECKWITH_PROJECTS', beckwithProjects, projects, mayRunOnBeckwith);
+  requireListable('BULLPEN_CONTAINER_PROJECTS', 'unknown, guarded, prototype or Keg-deployed', containerProjects, projects, runsInAnyContainer);
+  requireListable('BULLPEN_BECKWITH_PROJECTS', 'unknown or prototype', beckwithProjects, projects, mayRunOnBeckwith);
   return {
     ...(containerProjects.length === 0 ? {} : { containerProjects }),
     ...(beckwithProjects.length === 0 ? {} : { beckwithProjects }),

@@ -732,7 +732,7 @@ test('BULLPEN infra path: a second route to infra in projects.json, or naming th
   assert.throws(() => loadConfig(FULL_ENV, JSON.stringify([{ ...entry, github_token_secret: 'github-token-infra-branches' }])), /reserved for Bullpen's own side-branch push/);
 });
 
-test('BULLPEN-656: BULLPEN_BECKWITH_PROJECTS is unset by default and lists only unprotected container projects', () => {
+test('BULLPEN-838: BULLPEN_BECKWITH_PROJECTS is unset by default, lists any configured project, and all means every one', () => {
   const listener = { BULLPEN_AGENT_BIND: 'bullpen', BULLPEN_AGENT_SOURCES: '172.18.0.2' };
   const site = { ...BASE_PROJECT, deploy: { kind: 'none' } };
   const json = projectsFor([
@@ -740,10 +740,13 @@ test('BULLPEN-656: BULLPEN_BECKWITH_PROJECTS is unset by default and lists only 
     { ...site, name: 'jem' },
     { ...site, name: 'aliased', workbench_project: 'bench' },
     { ...BASE_PROJECT, name: 'served', deploy: { kind: 'keg', keg_service: 's', command: ['d'] }, health_url: 'https://s.example/' },
+    { ...site, name: 'guarded', denied_paths: ['secret/**'] },
   ]);
   assert.equal('beckwithProjects' in loadConfig(FULL_ENV, json), false);
-  assert.deepEqual(loadConfig({ ...FULL_ENV, ...listener, BULLPEN_BECKWITH_PROJECTS: 'site' }, json).beckwithProjects, ['site']);
-  for (const name of ['jem', 'aliased', 'served', 'missing']) {
+  const listed = (value: string): string[] | undefined => loadConfig({ ...FULL_ENV, ...listener, BULLPEN_BECKWITH_PROJECTS: value }, json).beckwithProjects;
+  assert.deepEqual(listed('site,jem,aliased,served,guarded'), ['site', 'jem', 'aliased', 'served', 'guarded']);
+  assert.deepEqual(listed('all'), ['site', 'jem', 'aliased', 'served', 'guarded']);
+  for (const name of ['missing', 'all,site']) {
     assert.throws(() => loadConfig({ ...FULL_ENV, ...listener, BULLPEN_BECKWITH_PROJECTS: name }, json), ConfigError, name);
   }
   assert.throws(() => loadConfig({ ...FULL_ENV, BULLPEN_BECKWITH_PROJECTS: 'site' }, json), ConfigError);

@@ -56,7 +56,7 @@ export interface ReadyCandidateDeps {
   writeBlocks?: boolean;
   projects: ProjectConfig[];
   workbench: WorkbenchClient;
-  supervisor: Pick<Supervisor, 'activeRuns' | 'apiCreditReady'> & Partial<Pick<Supervisor, 'beckwithTargetFor'>>;
+  supervisor: Pick<Supervisor, 'activeRuns' | 'apiCreditReady'> & Partial<Pick<Supervisor, 'beckwithTargetFor' | 'checkBeckwithAccess'>>;
   pacer: Pick<Pacer, 'admit'>;
   hasKegToken: HasKegToken;
   now: () => Date;
@@ -229,7 +229,7 @@ async function candidateFor(
   if (prototypeRefusal !== undefined) return refused(base, directive.directiveId, prototypeRefusal);
   const trusted = (deps.trustedStarts === true || project.workbenchProject === 'bench') && isTrustedCreatorStart(ticket);
   const realStatus = needsStartApproval(project, ticket) ? await deps.ticketStarts.status(ticket) : undefined;
-  const beckwithAdmits = async (): Promise<boolean> => deps.supervisor.beckwithTargetFor?.(project, ticket.workType) !== undefined
+  const beckwithAdmits = async (): Promise<boolean> => deps.supervisor.beckwithTargetFor?.(project, ticket.workType, ticket) !== undefined
     && (await deps.pacer.admit({ priority: ticket.priority, activeRuns: deps.supervisor.activeRuns().length, staleSlack: true, skipConcurrency: true })).allow;
   const ruled = selfStartProjectOf(ticket) !== undefined && (realStatus === 'unasked' || realStatus === 'auto_approved')
     ? await answerOfRule(deps, ticket, round, async () => (await beckwithAdmits()) || (await admitOnce(ticket.priority)).allow) : 'ask';
@@ -277,10 +277,11 @@ export async function readyCandidates(deps: ReadyCandidateDeps, only?: string[],
     return [];
   }
   const inactive = await inactiveWorkbenchProjects(deps.workbench);
+  await Promise.all(selected.map(async (project) => deps.supervisor.checkBeckwithAccess?.(project)));
   const candidates: ReadyCandidate[] = [];
   const round: CheckRound = { left: MAX_START_CHECKS, failed: false };
   const isFull = (project: ProjectConfig): boolean => repoFull(project.name, running, runCeiling);
-  const fitsBeckwith = (project: ProjectConfig, workType: string | undefined): boolean => deps.supervisor.beckwithTargetFor?.(project, workType) !== undefined;
+  const fitsBeckwith = (project: ProjectConfig, workType: string | undefined, ticket?: WorkbenchTicket): boolean => deps.supervisor.beckwithTargetFor?.(project, workType, ticket) !== undefined;
   const mayFitBeckwith = (project: ProjectConfig): boolean => fitsBeckwith(project, 'research') || fitsBeckwith(project, 'planned');
   const skipReason = async (project: ProjectConfig): Promise<string | undefined> => {
     if (isFull(project) && !mayFitBeckwith(project)) return REPO_BUSY_REASON;
@@ -295,7 +296,7 @@ export async function readyCandidates(deps: ReadyCandidateDeps, only?: string[],
       continue;
     }
     const listed = (await deps.workbench.listReady(project.workbenchProject)).map((ticket) => withDispatchPriority(project, ticket)).sort(byPriorityThenScore);
-    const tickets = isFull(project) ? listed.filter((ticket) => fitsBeckwith(project, ticket.workType)) : listed;
+    const tickets = isFull(project) ? listed.filter((ticket) => fitsBeckwith(project, ticket.workType, ticket)) : listed;
     if (isFull(project) && tickets.length === 0) onSkipped(project, REPO_BUSY_REASON);
     const children = await openSubticketsOf(deps.workbench, project.workbenchProject, tickets);
     for (const ticket of tickets) candidates.push(await candidateFor(deps, project, ticket, busy, children.get(ticket.id.toUpperCase()) ?? [], cutoverOnce, admitOnce, round));

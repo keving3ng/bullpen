@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { hasGuardedPush } from '../config.js';
 import type { AppConfig, ProjectConfig } from '../config.js';
 import type { WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
 import { isShipped, latestLiveRelease } from '../release/store.js';
@@ -13,6 +14,7 @@ import { finishedProof } from './finalize.js';
 import { deployOnlyOfRun, deploysOnMerge } from './merge-deploy.js';
 import type { Decision } from './finalize.js';
 import { isEnrolled } from './live-check-proofs.js';
+import { deploysAfterBeckwithPush } from './reporter/beckwith-projects.js';
 import { needsChecker, needsLiveCheck } from './live-check.js';
 import type { LiveCheckGate, LiveCheckOutcome } from './live-check.js';
 import { coordinatorAgent } from './paths.js';
@@ -113,7 +115,7 @@ export class LiveDelivery {
       const { mergedCommit: _merged, deployPending, ...rest } = decision;
       return { ...rest, deployRetry: deployPending };
     }
-    if (decision.mergedCommit === undefined) return decision;
+    if (decision.mergedCommit === undefined || (hasGuardedPush(run.project) && deploysAfterBeckwithPush(run.project))) return decision;
     try {
       const commit = await this.host.fullCommitOnMain(run.project, decision.mergedCommit);
       const ticket = await run.wb.getTicket(run.ticketId);

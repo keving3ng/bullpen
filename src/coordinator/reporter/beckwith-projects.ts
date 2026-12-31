@@ -1,10 +1,7 @@
+import { deliveryModeOf } from '../../config.js';
 import type { ProjectConfig } from '../../config.js';
 import { HIGH_RISK_PATHS } from '../../selfdeploy/risk.js';
-
-export const BECKWITH_REFUSED_PROJECTS: ReadonlySet<string> = new Set([
-  'bullpen', 'infra', 'workbench', 'kegclaude', 'boardroom', 'coffer', 'jem', 'jem-site', 'vball-tracker', 'keg-discord', 'keg-config',
-]);
-export const BECKWITH_REFUSED_WORKBENCH_PROJECTS: ReadonlySet<string> = new Set(['bullpen', 'bench', 'agentconfig', 'infra']);
+import { SELF_DEPLOY_SERVICE } from '../../selfdeploy/submit.js';
 
 export const BECKWITH_REVIEWED_PROJECT_NAMES: ReadonlySet<string> = new Set(['bullpen', 'workbench']);
 
@@ -26,7 +23,19 @@ const BULLPEN_GUARD_PATHS: readonly string[] = [
   'src/usage/live-limits.ts', 'src/live-override-command.ts', 'src/store/live-overrides.ts',
 ];
 
+const JONAS_DEPLOY_PATHS: readonly string[] = ['scripts/**', 'deploy/**'];
+
+export function deploysAfterBeckwithPush(project: ProjectConfig): boolean {
+  return project.deploy.kind === 'keg' && project.deploy.kegService !== SELF_DEPLOY_SERVICE
+    && deliveryModeOf(project) === 'push' && !BECKWITH_REVIEWED_PROJECT_NAMES.has(project.name);
+}
+
+function guardPathsOf(project: ProjectConfig): readonly string[] {
+  if (project.name === 'bullpen') return BULLPEN_GUARD_PATHS;
+  return deploysAfterBeckwithPush(project) ? JONAS_DEPLOY_PATHS : [];
+}
+
 export function beckwithProjectOf(project: ProjectConfig): ProjectConfig {
-  const guards = project.name === 'bullpen' ? BULLPEN_GUARD_PATHS : [];
+  const guards = guardPathsOf(project);
   return { ...project, deniedPaths: [...new Set([...(project.deniedPaths ?? []), ...BECKWITH_DENIED_PATHS, ...guards])] };
 }

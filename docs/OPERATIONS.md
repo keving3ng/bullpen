@@ -56,7 +56,7 @@
 | `BULLPEN_CAPTURE`, `BULLPEN_CREDENTIAL_PROBE`, `BULLPEN_SETUP_TIMING`, `BULLPEN_TICKET_PRIORITY`, `BULLPEN_USAGE_OVERRIDE`, `BULLPEN_RUNTIME_SETTINGS` | no | On by default since BULLPEN-163 (BULLPEN-95, 153, 94, 150, 149, 145); `off` (exactly) turns each off. See each one's section |
 | `BULLPEN_DECISION_QUEUE` | no | BULLPEN-174: on by default; `off` (exactly) sends every question and notice as it comes. See "Decision queue" |
 | `BULLPEN_CONTAINER_PROJECTS` | no | BULLPEN-527: comma list of projects whose attempts run in agent containers. Default none. See "Agent containers" |
-| `BULLPEN_BECKWITH_PROJECTS` | no | BULLPEN-656: comma list of projects whose research runs may go to the second machine. Default none. See "The second launcher, beckwith" |
+| `BULLPEN_BECKWITH_PROJECTS` | no | BULLPEN-656: projects whose runs may go to the second machine, as a comma list or `all`. Default none. See "The second launcher, beckwith" |
 | `BULLPEN_AGENT_BIND` | with containers | The host the agent listener binds, for example `bullpen` (the container's own name), `auto`: the one address of this host's interfaces inside `BULLPEN_AGENT_SOURCES` (loopback only when nothing else matches), or an address range such as `172.27.0.0/16`: the one address of this host inside that range, for when the sources name a proxy alone; none or several stops the start with a message. `0.0.0.0` and `::` are refused |
 | `BULLPEN_AGENT_SOURCES` | with containers | Comma list of IP addresses or CIDR ranges that may connect to the agent listener: the TLS proxy only |
 | `BULLPEN_AGENT_PORT` | no | Agent listener port, default `8443` |
@@ -1523,22 +1523,40 @@ Where the container's address changes on each deploy (several Docker networks), 
 
 | Variable or vault secret | Meaning |
 |---|---|
-| `BULLPEN_BECKWITH_PROJECTS` | Projects that may run there. Same rules as `BULLPEN_CONTAINER_PROJECTS`, and never `bullpen`, `infra`, `workbench` (the first and last join by themselves, see below), `kegclaude`, `boardroom`, `coffer`, `jem`, `jem-site`, `vball-tracker`, `keg-discord` or `keg-config`. Needs `BULLPEN_AGENT_BIND` and `BULLPEN_AGENT_SOURCES` |
+| `BULLPEN_BECKWITH_PROJECTS` | Projects that may run there: a comma list, or the single value `all` for every project in the projects file (BULLPEN-838). Prototype projects never run there: they need their own token. Projects that Bullpen adds from Workbench while it runs are not included. Needs `BULLPEN_AGENT_BIND` and `BULLPEN_AGENT_SOURCES` |
 | `agent-launcher-token-beckwith` | The launcher's own login. Missing, or equal to `agent-launcher-token`: beckwith cannot log in |
 | `claude-oauth-token-beckwith` | The only Claude credential a beckwith run gets |
-| `github-token-beckwith` | The only GitHub credential a beckwith run gets. Make it read-only |
+| `github-token-beckwith` | The only GitHub credential a beckwith run gets. Make it read-only. A project whose repository it cannot read stays on Jonas |
 
 A run goes to beckwith only when sprint mode is on (or Kevin typed `/beckwith always`), the project is listed, beckwith asked for work with a built image in
 the last minute, fewer runs are active there than its run limit (4, or `/runlimit beckwith <N>`), it is not backing off after runs that never started, usage pacing
-allows a run and both beckwith secrets are saved and differ from the project's own. It is decided once, at dispatch, and
+allows a run, both beckwith secrets are saved and differ from the project's own, and `git ls-remote` of the project's
+repository works from Jonas with `github-token-beckwith` (BULLPEN-838). That answer is kept for 5 minutes, so a widened
+token is noticed within that time; a failed or unanswered check keeps the run on Jonas and logs one `beckwith` warning
+until a later check succeeds. It is decided once, at dispatch, and
 kept on the run row. Otherwise the run is dispatched as before. Its job carries those two secrets and no `KEG_` variable
 (BULLPEN-657). A beckwith run counts against neither the local run limit nor the directive run ceiling, and a full Jonas
 does not stop its dispatch; the usage limits still apply. It never uses API credit. While usage is unknown (see "Stale
 usage"), the check for whether beckwith may take a run counts the runs on both machines (BULLPEN-832).
 
-Research and proposal tickets may go for any listed project; beckwith's commits are dropped. Planned and experimental
-(coding) tickets go only for `bullpen`, `workbench`, or a `code` project whose deploy is `none` or whose `delivery_mode`
-is `pr` without a Keg deploy, and only with `BULLPEN_GUARDED_COORD_UID/GID` set (BULLPEN-661). Such a run is marked
+Research and proposal tickets may go for any listed project; beckwith's commits are dropped, Bullpen pushes nothing for them, and a
+`deploy_failure` in the result of any beckwith run is ignored. Planned and experimental (coding) tickets need
+`BULLPEN_GUARDED_COORD_UID/GID` (BULLPEN-661) and go for `bullpen`, `workbench`, or a `code` project that is not a side
+branch and whose deploy is `none` or `push`, or is `keg` with push delivery on an unprotected project (BULLPEN-838). A
+`push` deploy goes live from Bullpen's own push. They never go for a project whose `workbench_project` is `infra` or
+`agentconfig`, or for `keg-config`: those commits reach the Jonas server or every agent's instructions. A `keg` project
+with `pr` delivery stays on Jonas for coding.
+
+For a `keg` project other than `bullpen` and `workbench`, Bullpen's push does not deploy. It blocks the ticket with the
+same one-time deploy retry a merged pull request gets ("Bullpen reruns only the deploy, once"): at least 15 minutes
+later the ticket returns to Ready and a run on Jonas, with the Keg credential, deploys without changing code. A held or
+refused push schedules nothing. A ticket Bullpen may not deploy on its own, or one that had a deploy scheduled in the
+last 24 hours, is not sent to beckwith for coding, and no ticket with an open deploy is sent there for anything. If the
+ticket is barred only after dispatch, the push still happens and the blocker says to deploy that commit by hand. Because
+the deploy runs on Jonas, beckwith commits to these projects may also not change `scripts/**` or `deploy/**`; a deploy
+command that runs other files from the repository (a root shell script, a `Makefile`) is not covered.
+
+A coding run on beckwith is marked
 "Bullpen pushes": it gets the guarded lifecycle (commit, never push), and Bullpen checks the returned bundle in its own
 fresh repository before pushing with its own token. The bundle is never applied to a worktree or clone on Jonas. Besides
 the project's `denied_paths`, `.github/**`, `AGENTS.md`, `CLAUDE.md`, `CLAUDE.local.md`, `.claude/**`, `.mcp.json`,

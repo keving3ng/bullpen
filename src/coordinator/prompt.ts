@@ -125,11 +125,17 @@ This project works through pull requests: Gauntlet decides what merges, not you 
 
 function mergedDeployLifecycle(project: ProjectConfig): string {
   return `## Lifecycle (follow in order)
-The change for this ticket already merged to main through its pull request. Only the deploy and the check are left.
+The change for this ticket is already on main. Only the deploy and the check are left.
 1. Do not change code, commit, push or open a pull request.
 2. Run \`git fetch origin && git checkout --detach origin/main\`, and confirm the commit named under "Resume" is in it (\`git merge-base --is-ancestor <commit> HEAD\`). If it is not, report "blocked".
 ${deployAndVerifySteps(project, false, MERGED_CONFIG_CHANGE_RULE)}
 7. In the result, set evidence.commit to the full commit you deployed, then write the result JSON to the file named by $BULLPEN_RESULT_FILE and stop.`;
+}
+
+function guardedShipRule(project: ProjectConfig): string {
+  if (project.deploy.kind === 'push') return 'Merging to main is the deploy; do not run a deploy command.';
+  if (project.deploy.kind === 'keg') return 'Bullpen deploys what it pushes, after this run; do not run a deploy command.';
+  return 'This project has no deploy; do not run a deploy command.';
 }
 
 function guardedLifecycle(project: ProjectConfig, ticketId: string): string {
@@ -140,7 +146,7 @@ function guardedLifecycle(project: ProjectConfig, ticketId: string): string {
     ? `pushes your commit to \`${prBranchFor(ticketId)}\` (to \`${revertBranchFor(ticketId)}\` when every commit is a \`git revert\`, so keep its default subject), opens the pull request to main; Gauntlet decides the merge`
     : 'pushes your commit to main';
   const testStep = project.testCommand.length > 0 ? `3. Run the test command and make it pass: \`${project.testCommand.join(' ')}\`` : codeTestStep(project);
-  const ship = project.deploy.kind === 'push' ? 'Merging to main is the deploy; do not run a deploy command.' : 'This project has no deploy; do not run a deploy command.';
+  const ship = guardedShipRule(project);
   const denied = deniedPathsOf(project).map((pattern) => `\`${pattern}\``).join(', ');
   return `## Lifecycle (follow in order)
 Bullpen, not you, pushes this project's work. You have no GitHub credential: never push, fetch or call GitHub.
