@@ -1,4 +1,5 @@
 import type { ProjectConfig } from '../../config.js';
+import { HIGH_RISK_PATHS } from '../../selfdeploy/risk.js';
 
 export const BECKWITH_REFUSED_PROJECTS: ReadonlySet<string> = new Set([
   'bullpen', 'infra', 'workbench', 'kegclaude', 'boardroom', 'coffer', 'jem', 'jem-site', 'vball-tracker', 'keg-discord', 'keg-config',
@@ -18,12 +19,11 @@ export const BECKWITH_DENIED_PATHS: readonly string[] = [
 ];
 
 const BULLPEN_GUARD_PATHS: readonly string[] = [
-  'src/coordinator/docs-guard.ts', 'src/coordinator/instruction-paths.ts', 'src/coordinator/workflow-triggers.ts', 'src/coordinator/claim-lease.ts', 'src/coordinator/resume-delivery.ts',
-  'src/coordinator/guarded-*.ts', 'src/coordinator/returned-review.ts', 'src/coordinator/denied-paths.ts', 'src/coordinator/side-branch.ts',
-  'src/coordinator/reporter/**', 'src/store/redact.ts', 'src/dispatch-authority.ts', 'src/selfdeploy/**', 'src/release/**',
-  'src/app.ts', 'src/config.ts', 'src/models.ts', 'src/model-roles.ts', 'src/untrusted.ts', 'src/coordinator/supervisor.ts', 'scripts/**',
-  'src/main.ts', 'src/isolation.ts', 'src/coordinator/git.ts', 'src/coordinator/env.ts', 'src/coordinator/dispatch-eligibility.ts',
-  'src/usage/live-limits.ts', 'src/live-override-command.ts', 'src/store/live-overrides.ts', 'src/owner-router.ts', 'src/telegram.ts',
+  ...HIGH_RISK_PATHS.map((path) => (path.endsWith('/') ? `${path}**` : path)),
+  'src/coordinator/docs-guard.ts', 'src/coordinator/instruction-paths.ts', 'src/coordinator/claim-lease.ts', 'src/coordinator/resume-delivery.ts',
+  'src/coordinator/guarded-*.ts', 'src/coordinator/returned-review.ts', 'src/coordinator/reporter/**', 'src/coordinator/dispatch-eligibility.ts',
+  'src/app.ts', 'src/main.ts', 'src/models.ts', 'src/model-roles.ts', 'scripts/**',
+  'src/usage/live-limits.ts', 'src/live-override-command.ts', 'src/store/live-overrides.ts',
 ];
 
 export function beckwithProjectOf(project: ProjectConfig): ProjectConfig {

@@ -62,6 +62,8 @@ const PATH_RULES: readonly PathRule[] = [
   },
 ];
 
+export const HIGH_RISK_PATHS: readonly string[] = PATH_RULES.flatMap((rule) => rule.paths);
+
 const SCHEMA_FILE = 'src/store/db.ts';
 export const DESTRUCTIVE_SQL = /\b(DROP\s+(TABLE|COLUMN|INDEX|VIEW|DATABASE|SCHEMA)|TRUNCATE|DELETE\s+FROM)\b/i;
 const FILE_HEADER = /^\+\+\+ b\/(.+)$/;

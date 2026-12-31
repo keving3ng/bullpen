@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { ProjectConfig } from '../../config.js';
+import { HIGH_RISK_PATHS, riskCategories } from '../../selfdeploy/risk.js';
 import { deniedMatches } from '../denied-paths.js';
 import { openDatabase } from '../../store/db.js';
 import { writeLiveOverride } from '../../store/live-overrides.js';
@@ -21,6 +22,17 @@ test('BULLPEN-688: a beckwith run on bullpen may not edit what guards beckwith',
   const deniedFor = (name: string): string[] => deniedMatches(guarded, beckwithProjectOf({ name } as ProjectConfig).deniedPaths ?? []);
   assert.deepEqual(deniedFor('bullpen'), guarded);
   assert.deepEqual(deniedFor('workbench'), []);
+});
+
+test('BULLPEN-771: a beckwith run on bullpen may not edit any path the release risk list names', () => {
+  const named = ['src/trusted-start.ts', 'src/creator-auth.ts', 'src/ticket-starts.ts', 'src/directives.ts', 'src/secrets.ts', 'src/rotation/github.ts',
+    'src/workbench-token.ts', 'src/clients/keg.ts', 'src/scheduler/auto-dispatch.ts', 'src/dispatch-authority.ts', 'src/coordinator/denied-paths.ts',
+    'src/coordinator/side-branch.ts', 'src/coordinator/workflow-triggers.ts'];
+  const listed = HIGH_RISK_PATHS.map((path) => (path.endsWith('/') ? `${path}nested/file.ts` : path));
+  const highRisk = [...new Set([...named, ...listed])];
+  const diff = highRisk.map((path) => `diff --git a/${path} b/${path}\n`).join('');
+  assert.deepEqual(new Set(riskCategories(diff).flatMap(({ paths }) => paths)), new Set(highRisk));
+  assert.deepEqual(deniedMatches(highRisk, beckwithProjectOf({ name: 'bullpen' } as ProjectConfig).deniedPaths ?? []), highRisk);
 });
 
 test('BULLPEN-688: a bullpen or workbench coding ticket goes to beckwith for Bullpen to push, despite its deploy', () => {

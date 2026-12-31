@@ -1547,7 +1547,8 @@ the run's ticket and no other. Before any returned commit reaches main or a pull
 reads the exact change in Bullpen's bare repository; nothing is checked out. A blocking finding, a review that did not
 run, a "Kevin must decide", a binary file, or a change over 600,000 characters holds the commits and blocks the ticket.
 Bullpen pushes the change as one commit, merged onto main if main moved, and reviews exactly that; a conflict holds it.
-A review that says the change loosens a rule also holds it, and a `bullpen` run may not change the files that guard beckwith.
+A review that says the change loosens a rule also holds it. A `bullpen` run may not change the files that guard beckwith or any
+path in `src/selfdeploy/risk.ts`: its denied list is built from that one (BULLPEN-771).
 Dependency manifests and lockfiles are refused.
 Only commits, notes and the result file come back, so the prompt of such a run says to commit no binary file and to
 finish without pictures; a ticket whose work is the pictures is reported blocked, to run on Jonas (BULLPEN-721).
