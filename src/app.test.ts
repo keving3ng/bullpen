@@ -1,12 +1,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import type { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildApp } from './app.js';
 import type { App } from './app.js';
 import { loadConfig } from './config.js';
+import { DEFAULT_LIVE_OVERRIDE_DEPS, handleLiveOverrideCommand } from './live-override-command.js';
+import { setDirectiveActive } from './directives.js';
 import { openDatabase } from './store/db.js';
 import { listJobs, markStarted } from './store/jobs.js';
 import { appendEvent } from './store/events.js';
@@ -399,4 +401,47 @@ test('BULLPEN-736: the built app closes the slots a restart cut off without runn
     await app.shutdown();
     rmSync(dataDir, { recursive: true, force: true });
   }
+});
+
+const HOUSEKEEPING_JOB = 'housekeeping-merged-branches';
+const CHATGPT_JOB = 'chatgpt-leftover';
+
+async function gatedJobOutcomes(pause: (db: DatabaseSync) => void): Promise<{ housekeeping: unknown; chatgpt: unknown }> {
+  const dataDir = mkdtempSync(join(tmpdir(), 'bullpen-app-'));
+  const loaded = loadConfig({
+    WORKBENCH_URL: 'http://workbench.test', KEG_URL: 'http://keg.test', BAO_ADDR: 'http://bao.test', BAO_ROLE_ID: 'role-id',
+    BAO_SECRET_ID_FILE: '/unused', TELEGRAM_OWNER_ID: String(OWNER), BULLPEN_GIT_NAME: 'Test Committer', BULLPEN_GIT_EMAIL: 'committer@example.invalid',
+    BULLPEN_PUBLIC_URL: 'https://bullpen.example.test', BULLPEN_DATA_DIR: dataDir, BULLPEN_HEALING: 'off', BULLPEN_CREDENTIAL_PROBE: 'off',
+  }, PROJECTS);
+  const config = { ...loaded, chatgptUsers: { codex: { uid: 1006, gid: 1006 }, git: { uid: 1007, gid: 1007 } } };
+  const app = await buildApp(config, { fetch: fakeOutside().fetch, readSecretId: async () => 'secret-id', processEnv: { PATH: '/nonexistent', HOME: dataDir }, port: 0 });
+  const db = openDatabase(join(dataDir, 'bullpen.db'));
+  try {
+    db.prepare("UPDATE jobs SET active = name IN (?, ?), schedule = 'every 30m'").run(HOUSEKEEPING_JOB, CHATGPT_JOB);
+    pause(db);
+    await app.start();
+    const statusOf = (name: string): string | undefined => listJobs(db, true).find((job) => job.name === name)?.lastStatus;
+    const deadline = Date.now() + REPLY_DEADLINE_MS;
+    while (statusOf(HOUSEKEEPING_JOB) === undefined || statusOf(CHATGPT_JOB) === undefined) {
+      assert.ok(Date.now() < deadline, `housekeeping: ${String(statusOf(HOUSEKEEPING_JOB))}, ChatGPT: ${String(statusOf(CHATGPT_JOB))}`);
+      await new Promise((resolve) => setTimeout(resolve, POLL_MS));
+    }
+    const skipReason = (name: string): unknown => db.prepare("SELECT json_extract(payload, '$.reason') AS reason FROM events WHERE kind = 'job_skipped' AND json_extract(payload, '$.job') = ?").get(name)?.['reason'];
+    return {
+      housekeeping: statusOf(HOUSEKEEPING_JOB) === 'ok' ? 'ran' : skipReason(HOUSEKEEPING_JOB),
+      chatgpt: existsSync(join(dataDir, 'codex')) ? 'ran' : skipReason(CHATGPT_JOB),
+    };
+  } finally {
+    db.close();
+    await app.shutdown();
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+}
+
+test('BULLPEN-822: the built app\'s own pause gates stop the housekeeping and ChatGPT jobs, and let both run when nothing is paused', async () => {
+  assert.deepEqual(await gatedJobOutcomes(() => undefined), { housekeeping: 'ran', chatgpt: 'ran' }, 'nothing paused');
+  const revoked = await gatedJobOutcomes((db) => setDirectiveActive(db, 0, false));
+  assert.equal(revoked.housekeeping, 'autonomy_paused', 'directive 0 revoked');
+  const paused = await gatedJobOutcomes((db) => void handleLiveOverrideCommand(db, new Redactor(), '/pause', DEFAULT_LIVE_OVERRIDE_DEPS));
+  assert.equal(paused.chatgpt, 'starts are paused', 'starts paused');
 });
