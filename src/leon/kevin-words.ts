@@ -221,6 +221,7 @@ export function leftUnanswered(origin: TurnOrigin, action: KevinAction, ticket: 
 
 export function answerAllows(origin: TurnOrigin, action: KevinAction, ticket: string): boolean {
   if (NEEDS_AN_ANSWER.has(action) && leftUnanswered(origin, action, ticket)) return false;
+  if (action !== 'start' && isUnaskedCasualYes(origin, action, ticket)) return false;
   const answered = answeredOf(origin);
   if (answered === undefined) return action !== 'start' || typedMeansStart(origin, ticket);
   if (answered.old === true || (answered.word !== undefined && WORD_GRANTS[answered.word.action] !== action)) return false;
@@ -295,9 +296,27 @@ function isReleasePhrase(words: string): boolean {
   return RELEASE_YES.test(plain(words.replace(TICKET_ID, ' ')).replace(/^: ?| ?:$/g, ''));
 }
 
+const YES_PATTERN = /\p{L}+|👍|👌|👎/gu;
+
 function isCasualYes(message: string): boolean {
-  const words = answerWords(message, /\p{L}+|👍|👌|👎/gu);
+  const words = answerWords(message, YES_PATTERN);
   return words.every((word) => ASKING_YES_WORDS.has(word) || ASKING_OTHER_WORDS.has(word)) && words.some((word) => ASKING_YES_WORDS.has(word));
+}
+
+const UNASKED_YES_WORDS = new Set([...ASKING_YES_WORDS, 'yea', 'k', 'kk', 'alright', 'absolutely', 'definitely', 'cool', 'great', 'perfect', 'nice']);
+const UNASKED_OTHER_WORDS = new Set([...ASKING_OTHER_WORDS, 'and', 'now', 'both', 'too', 'thing', 'of', 'course', 'just']);
+const ACCEPTS = /\b(?:accept|approved?)\b/i;
+
+function isUnaskedCasualYes(origin: TurnOrigin, action: Exclude<KevinAction, 'start'>, ticket: string): boolean {
+  if (origin.kind !== 'kevin_telegram' || origin.tapped === true) return false;
+  if (origin.answered !== undefined && origin.answered.unasked !== true) return false;
+  const id = ticket.toUpperCase();
+  const prefixes = [id.replace(/-\d+$/, '')];
+  const said = withHyphens(origin.text, prefixes);
+  if (!ticketIds(said).has(id)) return false;
+  const orders = (action === 'queue' || action === 'release') && (ACCEPTS.test(said) || isStartInstruction(said, id, prefixes));
+  const words = answerWords(said, YES_PATTERN);
+  return !orders && words.some((word) => UNASKED_YES_WORDS.has(word)) && words.every((word) => UNASKED_YES_WORDS.has(word) || UNASKED_OTHER_WORDS.has(word));
 }
 
 export function isGoAhead(message: string): boolean {

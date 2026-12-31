@@ -779,7 +779,8 @@ minutes later. A button that did not reach him does not count as asked: Leon is 
 A bare "Cancel" stays a hold answer: it may mean "don't do the proposed thing", not "cancel the ticket".
 Leon's `release_blocked_ticket` (Kevin's plain-chat "accept it as is") moves a blocked ticket to Ready only when the
 quoted words are themselves a yes ("accept it as is", "go ahead", "release it", "it's fine") and his message has no
-question, negation ("won't", "isn't", "can't") or deferral (BULLPEN-422).
+question, negation ("won't", "isn't", "can't") or deferral (BULLPEN-422). "Go ahead" and "it's fine" count only as the
+answer to a question about that ticket (BULLPEN-788).
 Each clause of the option (split at , ; . :) is matched whole, so "Close that gap, then ship" or "Mark done items
 and retry" is no close order. An option that speaks of closing but does not plainly close the asked ticket (names
 another ticket id, close words inside a longer clause, or shown only in part because the notifier's plainRefs dropped
@@ -1713,13 +1714,14 @@ Durable authority comes only from Kevin, and code enforces it (Ruling R17):
   takes only his tap on such a `Start now` button or his typed `start <ticket>`; a typed `Start now` reply approves no
   protected start. `Add to the queue` answers are bound the same way (`add_to_queue`): without the stored text, or after an edit,
   nothing is recorded and Bullpen asks him again per ticket with the current text. Kevin's own typed `start <ticket>` and
-  queue instructions work when they name each ticket id (`queue POUR-5`, `add POUR-5 and POUR-6 to the queue`); a typed message that matched no question and neither says so nor is a bare yes naming the ticket queues and releases nothing, and starts no unapproved outside ticket (BULLPEN-731).
+  queue instructions work when they name each ticket id (`queue POUR-5`, `add POUR-5 and POUR-6 to the queue`); a typed message that matched no question and does not say so queues and releases nothing, and starts no unapproved outside ticket (BULLPEN-731).
   BULLPEN-456: an answer (a tapped button, a typed yes or no, or an option typed exactly) counts only for the tickets
   its question was about, and allows only what was chosen. `Start now` starts and queues, `Add to the queue` only
   queues, a "no" or an option that waits starts nothing on that ticket for the rest of the turn, a release option releases a hold, and only an option that closes a ticket
-  as cancelled lets Leon cancel it. A yes to a stored question that picks no option allows none of these. A yes with no
-  stored question may queue or release the ticket it names, never start it from outside or cancel it; a bare yes that
-  names nothing touches no ticket. A directive is refused only when the answer declines or picks nothing; code does not
+  as cancelled lets Leon cancel it. A yes to a stored question that picks no option allows none of these. A casual yes
+  with no stored question ("ok POUR-5", "ya POUR-5", "go ahead POUR-5") does not queue, release, unblock, cancel or complete the
+  ticket it names (BULLPEN-788); Kevin says which ("queue POUR-5", "approve POUR-5", "release POUR-5", "cancel POUR-5"). For a
+  release or a close Bullpen sends him a button. A bare yes that names nothing touches no ticket. A directive is refused only when the answer declines or picks nothing; code does not
   compare a directive's text with the question. Only `Start now` on a question about one ticket approves starting a ticket from outside.
   Instructions in Kevin's own words work as before.
   BULLPEN-693: a bare yes, or release wording such as "accept it", to a question with no recommendation and more than one choice that goes ahead (or none) is not
@@ -1735,7 +1737,8 @@ Durable authority comes only from Kevin, and code enforces it (Ruling R17):
   replaces nothing. Forwarded text answers nothing and allows no start, queue or release.
   His answer is recorded as his decision only when it is a listed choice, such a yes, "no" or closing words; anything else
   stays a comment on the ticket.
-  `release_blocked_ticket` needs Kevin's whole message to be a yes, or "release" or "unblock", naming that one ticket. A release approval never
+  `release_blocked_ticket` needs Kevin's whole message to be a yes, or "release" or "unblock", naming that one ticket. With no
+  question open a casual yes is not enough: "accept it", "approve", "release", "unblock" or "move it to ready" is (BULLPEN-788). A release approval never
   advises approving: the recorded review verdict is written by the release run itself.
 - **Kill switch:** `/revoke 0` pauses directive #0. Tickets moved to Ready are then no longer
   authorised, and dispatching under #0 is refused. The pause survives restarts, because seeding

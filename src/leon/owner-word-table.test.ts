@@ -756,3 +756,45 @@ test('BULLPEN-805: a typed message closes a Ready ticket only when it asks to cl
     assert.equal(buttonsSince(b, 0).length, isClosed ? 0 : 1, `${text}: a refusal sends one button`);
   }
 });
+
+const CASUAL_YESES = ['ok POUR-1', 'ya POUR-1', 'POUR-1: yes', '👌 POUR-1', '👍 POUR-1', 'yep, go ahead POUR-1', "let's do it POUR-1", 'POUR-1 looks good, thanks', 'absolutely POUR-1', 'ok pour 1', 'ok POUR-1 and POUR-9'];
+
+function rowOf(tool: string, probe: string): Row {
+  return ROWS.find((row) => row.tool === tool && row.probe === probe) ?? assert.fail(`${tool}: ${probe}`);
+}
+
+test('BULLPEN-788: with no question open, a casual yes naming a ticket does not queue, release or close it', async () => {
+  const needsSpec = (b: Bench): void => { b.ticket.status = 'needs_spec'; };
+  const cancelReady = rowOf('update_ticket', 'cancel a Ready ticket that waits on nobody');
+  const rows: readonly Row[] = [
+    { ...rowOf('add_to_queue', 'a ticket from outside'), args: { tickets: ['POUR-1'] }, typed: 'add POUR-1 to the queue', happened: (_b, reply) => reply.startsWith('POUR-1: added') },
+    rowOf('release_hold', "Leon's own hold"),
+    rowOf('hold_ticket', "a change to Leon's own hold"),
+    rowOf('release_blocked_ticket', 'a ticket that waits on Kevin'),
+    cancelReady,
+    { ...cancelReady, probe: 'cancel a ticket with no spec', arrange: needsSpec },
+    { ...cancelReady, probe: 'mark done a Ready ticket', args: CLOSE_DONE, typed: 'mark POUR-1 as done', happened: (b) => movedTo(b, 'done') },
+    { ...cancelReady, probe: 'mark done a ticket with no spec', arrange: needsSpec, args: CLOSE_DONE, typed: 'mark POUR-1 as done', happened: (b) => movedTo(b, 'done') },
+  ];
+  for (const row of rows) {
+    assert.equal(await answerIn(row, 'typed'), true, `${row.tool}, ${row.probe}: ${row.typed}`);
+    for (const said of CASUAL_YESES) {
+      const args = row.tool === 'release_blocked_ticket' ? { ...row.args, kevins_words: said } : row.args;
+      assert.equal(await answerIn({ ...row, args, typed: said }, 'typed'), false, `${row.tool}, ${row.probe}: ${said}`);
+    }
+  }
+});
+
+test('BULLPEN-788: words that say what to do still queue or release the ticket they name, after a yes or without one', async () => {
+  const cases: readonly [Row, readonly string[]][] = [
+    [rowOf('add_to_queue', 'a ticket from outside'), ['approve POUR-21', 'ok, queue POUR-21', 'POUR-21 go', 'go ahead with POUR-21', 'POUR-21: accept it']],
+    [rowOf('release_hold', "Leon's own hold"), ['POUR-1: release it', 'yes, release POUR-1', 'ok, lift the hold on POUR-1', 'POUR-1: accept it']],
+    [rowOf('release_blocked_ticket', 'a ticket that waits on Kevin'), ['POUR-1: release it', 'ok, unblock POUR-1', 'approve POUR-1', 'POUR-1: move it to ready']],
+  ];
+  for (const [row, texts] of cases) {
+    for (const said of texts) {
+      const args = row.tool === 'release_blocked_ticket' ? { ...row.args, kevins_words: said } : row.args;
+      assert.equal(await answerIn({ ...row, args, typed: said }, 'typed'), true, `${row.tool}: ${said}`);
+    }
+  }
+});

@@ -1875,7 +1875,7 @@ test('BULLPEN-456: an answered question allows only what the chosen answer says,
     ['tap an option naming another ticket', true, { tickets: ['POUR-21'], option: 'Release POUR-20' }, ['directive']],
     ['tap a closing option', true, { tickets: ['POUR-21'], option: 'Cancel it', closes: 'cancelled' }, ['cancel', 'directive']],
     ['typed yes against the recommendation', false, { tickets: ['POUR-21'], declined: true }, []],
-    ['typed yes, no stored question', false, { tickets: ['POUR-21'], unasked: true }, ['add_to_queue', 'release_hold', 'directive']],
+    ['BULLPEN-788: typed yes, no stored question', false, { tickets: ['POUR-21'], unasked: true }, ['directive']],
     ['another ticket', true, { tickets: ['POUR-20'], option: 'Start now' }, ['directive']],
   ];
   const args = {
