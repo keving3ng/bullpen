@@ -72,7 +72,7 @@ function fakeOutside(): Outside {
   };
   const vault = (path: string): Response => {
     if (path.endsWith('/login')) return json({ auth: { client_token: 'vault-session' } });
-    const known = path.endsWith('/telegram-bot-token') || path.endsWith('/claude-oauth-token');
+    const known = path.endsWith('/telegram-bot-token') || path.endsWith('/claude-oauth-token') || path.endsWith('/workbench-approve-token');
     return known ? json({ data: { data: { value: 'made-up-value-for-tests' } } }) : json({}, 404);
   };
   const workbench = (url: URL, method: string): Response => {
@@ -156,6 +156,7 @@ test('BULLPEN-428: in the built app, Kevin\'s typed /runlimit sets the override 
     await replyTo(type(OWNER, '/runlimit auto'), /Run limit on Jonas is 2 \(auto\)\. Run limit on beckwith is 4 \(auto\)\. Beckwith takes runs only while sprint mode is on\. Automatic starts are running\.$/);
     await replyTo(tapStartNow('LIB-3', db), /^LIB-3 was not started now: human_only\./);
     await replyTo({ callback_query: { id: 'tap', from: { id: OWNER }, data: 'hk:999:yes', message: { message_id: 999, chat: { type: 'private' } } } }, /^That button does not match any housekeeping list\./);
+    await replyTo({ callback_query: { id: 'tap', from: { id: OWNER }, data: 'bra:BR-1:1', message: { message_id: 998, chat: { type: 'private' } } } }, /^That approval was not recorded/);
     assert.equal(listJobs(db, false).find((job) => job.name === 'housekeeping-merged-branches')?.schedule, 'days mon 10:00');
   } finally {
     db?.close();

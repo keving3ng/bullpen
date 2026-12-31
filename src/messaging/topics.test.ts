@@ -12,7 +12,7 @@ import { appendEvent } from '../store/events.js';
 import { Redactor } from '../store/redact.js';
 import type { OwnerButtonTap, OwnerMessage } from '../telegram.js';
 import type { OpenBoardroomAsk } from '../clients/workbench.js';
-import { approveTapReply, postOpenAsks } from './boardroom-asks.js';
+import { approveTapReply, postOpenAsks, UNRECORDED_APPROVAL_TEXT } from './boardroom-asks.js';
 import { askButtons, askTapped, buttonTapText, parseAskTap } from './ask-buttons.js';
 import { askWithImages } from './image-ask.js';
 import { BOARDROOM_TOPIC, createNotifier } from './notifier.js';
@@ -37,7 +37,7 @@ function ticket(id: string, projectId: string, status: string): WorkbenchTicket 
   return { id, projectId, title: 'Header design', description: 'd', acceptance: 'Show Kevin screenshots.', status, version: 3, labels: [], priority: 2, createdBy: 'human' };
 }
 
-async function setup(captureOn = true, failures: { createTopic?: boolean; topicGoneOnce?: boolean; nextSendFails?: boolean; telegramDown?: boolean; noGroup?: boolean; write?: Error | undefined; leon?: Error | undefined; blocker?: string } = {}) {
+async function setup(captureOn = true, failures: { createTopic?: boolean; topicGoneOnce?: boolean; nextSendFails?: boolean; telegramDown?: boolean; noGroup?: boolean; write?: Error | undefined; leon?: Error | undefined; approve?: Error; blocker?: string } = {}) {
   const db = openDatabase(':memory:');
   const redactor = new Redactor();
   let clock = NOW;
@@ -115,7 +115,7 @@ async function setup(captureOn = true, failures: { createTopic?: boolean; topicG
     listOpenAsks: async () => [ASK],
     answerQuestion: async () => 'approved' as const,
     reportQuestionShown: async () => {}, recordDecision: async () => {},
-    approveAsk: async (id: string, version: number, telegramId: string) => { approvals.push([id, version, telegramId]); return 'approved' as const; },
+    approveAsk: async (id: string, version: number, telegramId: string) => { if (failures.approve !== undefined) throw failures.approve; approvals.push([id, version, telegramId]); return 'approved' as const; },
   };
   const postAsks = (hoursLater = 0): Promise<void> => {
     clock = new Date(NOW.getTime() + hoursLater * 60 * 60 * 1000);
@@ -480,6 +480,19 @@ test('BULLPEN-221: an Ask is posted once, in the Boardroom topic, and Kevin\'s t
   await t.tapInGroup({ data: APPROVE, messageId: 902 }, { chatId: GROUP, threadId: THREAD });
   assert.deepEqual(t.approvals, [['BR-A91F515D', 2, '42']]);
   assert.deepEqual([t.sent.at(-1)?.text, t.sent.at(-1)?.opts.topic], ['Approved BR-A91F515D.', BOARDROOM_TOPIC]);
+});
+
+test('BULLPEN-733: an Approve tap in the Boardroom topic that Workbench fails on is answered there, and the Ask comes back with its button', async () => {
+  const failures: { approve?: Error } = { approve: new Error('HTTP 502') };
+  const t = await setup(true, failures);
+  await t.postAsks();
+  await t.tapInGroup({ data: APPROVE, messageId: 902 }, { chatId: GROUP, threadId: THREAD });
+  assert.deepEqual([t.sent.at(-1)?.text, t.sent.at(-1)?.opts.topic], [UNRECORDED_APPROVAL_TEXT, BOARDROOM_TOPIC]);
+  delete failures.approve;
+  await t.postAsks();
+  assert.deepEqual([t.sent.at(-1)?.opts.buttons?.[0]?.data, t.sent.at(-1)?.opts.topic], [APPROVE, BOARDROOM_TOPIC]);
+  await t.tapInGroup({ data: APPROVE, messageId: 904 }, { chatId: GROUP, threadId: THREAD });
+  assert.deepEqual(t.approvals, [['BR-A91F515D', 2, '42']]);
 });
 
 test('BULLPEN-221: text in the Boardroom topic approves nothing, files nothing and starts no conversation', async () => {

@@ -3248,7 +3248,9 @@ each with an Approve button. The topic is created with the first Ask; to use an 
 it. Only Kevin's own tap approves (the owner gate drops everyone else's), and text written in the topic approves
 nothing. Rejecting stays on the Workbench Boardroom page. Asks never fall back to the private chat: with no group, or
 when the topic cannot be created, they wait and are tried again every 5 minutes, and Kevin is told in his private chat
-at most once a day. A deleted or closed topic is created again on the next try. Asks posted in the private chat before
+at most once a day. A deleted or closed topic is created again on the next try. When Workbench fails on an Approve tap,
+the reply says it was not recorded, and an Ask that is still open is posted again with its button within about 5 minutes
+(BULLPEN-733). Asks posted in the private chat before
 this change keep a working button there.
 
 **What goes where.**

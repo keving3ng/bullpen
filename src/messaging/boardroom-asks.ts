@@ -35,6 +35,8 @@ function askRef(askId: string, version: number): string {
 export const CLOSED_QUESTION_TEXT = 'That question is already answered or withdrawn, so nothing was recorded.';
 export const UNRECORDED_ANSWER_TEXT = 'That answer was not recorded because Workbench did not accept it. I will send the question again.';
 
+export const UNRECORDED_APPROVAL_TEXT = 'That approval was not recorded because Workbench did not confirm it. If the Ask is still open, I will send it again.';
+
 function questionNotice(ask: OpenBoardroomAsk, question: BoardroomQuestion): Notice {
   const buttons = question.options.map((option, index) => ({ label: `${effectPrefix(question.effects?.[index])}${option}`, data: `${ANSWER_PREFIX}:${ask.id}:${ask.version}:${index}` }));
   const text = [`Question ${ask.id}`, ask.what, `Why: ${ask.why}`, `Recommended: ${question.recommendation}`].join('\n');
@@ -160,6 +162,12 @@ export interface ApproveTapDeps {
   ownerTelegramId: number;
 }
 
+function recordFailedTap(deps: ApproveTapDeps, stage: string, tap: { askId: string; version: number }, error: unknown): void {
+  const message = error instanceof Error ? error.message : String(error);
+  appendEvent(deps.db, deps.redactor, { actor: ACTOR, kind: 'error', payload: { stage, message } });
+  appendEvent(deps.db, deps.redactor, { actor: ACTOR, kind: RETRY_KIND, payload: { askId: tap.askId, version: tap.version } });
+}
+
 async function answerTapReply(deps: ApproveTapDeps, match: RegExpExecArray): Promise<string> {
   const askId = String(match[1]);
   const version = Number(match[2]);
@@ -169,9 +177,7 @@ async function answerTapReply(deps: ApproveTapDeps, match: RegExpExecArray): Pro
     const outcome = await deps.asks.answerQuestion(askId, version, answer, String(deps.ownerTelegramId));
     return outcome === 'approved' ? `Recorded "${answer}" for ${askId}.` : CLOSED_QUESTION_TEXT;
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    appendEvent(deps.db, deps.redactor, { actor: ACTOR, kind: 'error', payload: { stage: 'boardroom_answer', message } });
-    appendEvent(deps.db, deps.redactor, { actor: ACTOR, kind: RETRY_KIND, payload: { askId, version } });
+    recordFailedTap(deps, 'boardroom_answer', { askId, version }, error);
     return UNRECORDED_ANSWER_TEXT;
   }
 }
@@ -181,6 +187,11 @@ export async function approveTapReply(deps: ApproveTapDeps, data: string): Promi
   if (answered !== null) return answerTapReply(deps, answered);
   const tap = parseApproveTap(data);
   if (tap === undefined) return undefined;
-  const outcome = await deps.asks.approveAsk(tap.askId, tap.version, String(deps.ownerTelegramId));
-  return outcome === 'approved' ? `Approved ${tap.askId}.` : REFUSED_TEXT;
+  try {
+    const outcome = await deps.asks.approveAsk(tap.askId, tap.version, String(deps.ownerTelegramId));
+    return outcome === 'approved' ? `Approved ${tap.askId}.` : REFUSED_TEXT;
+  } catch (error) {
+    recordFailedTap(deps, 'boardroom_approve', tap, error);
+    return UNRECORDED_APPROVAL_TEXT;
+  }
 }

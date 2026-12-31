@@ -5,7 +5,7 @@ import { openDatabase } from '../store/db.js';
 import { Redactor } from '../store/redact.js';
 import { createNotifier } from './notifier.js';
 import type { Notice, Notifier } from './notifier.js';
-import { approveTapReply, askNotice, CLOSED_QUESTION_TEXT, UNRECORDED_ANSWER_TEXT, loadApproveToken, parseApproveTap, postOpenAsks, REFUSED_TEXT } from './boardroom-asks.js';
+import { approveTapReply, askNotice, CLOSED_QUESTION_TEXT, UNRECORDED_ANSWER_TEXT, UNRECORDED_APPROVAL_TEXT, loadApproveToken, parseApproveTap, postOpenAsks, REFUSED_TEXT } from './boardroom-asks.js';
 
 const ASK: OpenBoardroomAsk = { id: 'BR-A91F515D', version: 2, what: 'Raise the trial price', why: 'Flat conversion', defaultAction: 'keep it', deadline: 0 };
 
@@ -209,6 +209,23 @@ test('BULLPEN-494: a tap records the option that was shown, even behind another 
   assert.equal(await approveTapReply({ ...deps, asks: down }, 'brq:BR-Q1:1:0'), UNRECORDED_ANSWER_TEXT);
   await chat.post(QUESTION);
   assert.deepEqual(chat.shown.get(102)?.buttons, ['brq:BR-Q1:1:0', 'brq:BR-Q1:1:1']);
+});
+
+test('BULLPEN-733: an Approve tap Workbench fails on says it was not recorded, and the same version is posted again once with a working button', async () => {
+  const chat = telegramChat(false);
+  await chat.post(ASK);
+  const { client, approvals } = fakeAsks([]);
+  const deps = { ...chat.store, asks: client, ownerTelegramId: 42 };
+  const down = { ...client, approveAsk: async () => Promise.reject(new Error('Workbench timed out')) };
+  assert.equal(await approveTapReply({ ...deps, asks: down }, 'bra:BR-A91F515D:2'), UNRECORDED_APPROVAL_TEXT);
+  const errors = chat.store.db.prepare("SELECT payload FROM events WHERE kind = 'error'").all().map((row) => JSON.parse(String(row['payload'])) as unknown);
+  assert.deepEqual(errors, [{ stage: 'boardroom_approve', message: 'Workbench timed out' }]);
+  await chat.post(ASK);
+  await chat.post(ASK);
+  assert.deepEqual([...chat.shown.keys()], [101, 102]);
+  const button = chat.shown.get(102)?.buttons[0] ?? '';
+  assert.equal(await approveTapReply(deps, button), 'Approved BR-A91F515D.');
+  assert.deepEqual(approvals, [['BR-A91F515D', '2', '42']]);
 });
 
 test('BULLPEN-494: question text and options reach Telegram as written', async () => {
