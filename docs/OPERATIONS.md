@@ -3747,8 +3747,21 @@ so one command cannot starve the container.
   container at 2 GiB that is 1.5 GiB. Resident memory is summed per process, so pages shared between processes
   (libraries, forked workers) are counted more than once. That errs towards stopping early, and the measurement below
   uses the same sum. Each concurrent coordinator takes about 250 MB, and Bullpen's own `npm test` peaks
-  at about 1.05 GiB for its whole tree (measured 2026-12-07, this guard's own real-process tests included), so a 2 GiB container fits one coordinator running Bullpen's suite. Run more at
+  at about 1.45 GiB for its whole tree (measured 2026-12-31, this guard's own real-process tests included). One coordinator
+  running Bullpen's suite therefore needs a 3 GiB container; the 1.5 GiB cap of a 2 GiB one is too small. Run more at
   once only with a bigger container (it was 6 GiB on 2026-12-07, a cap of 5.5 GiB).
+- **`npm test` in a 3 GiB agent container (BULLPEN-831, BULLPEN-836).** Measured 2026-12-31 in a container with a 3 GiB
+  limit, on Node 24, as the highest summed resident memory of the step's process tree. The first three rows are the
+  highest of three runs, the last is one run. Every run passed and the container recorded no out-of-memory event.
+
+  | Step | Peak | What keeps it there |
+  |---|---|---|
+  | `npm run lint` | 1350 MiB | six ESLint batches one after another, each with a 1024 MiB heap (`scripts/lint-batches.mjs`) |
+  | `npm run knip` | 370 MiB | no limit set; it also passes with a 256 MiB heap |
+  | `node scripts/compile.mjs` | 1323 MiB | a 1536 MiB heap for each type check (`scripts/compile.mjs`) and `skipLibCheck` in `tsconfig.json` |
+  | the whole `npm test` | 1462 MiB | the steps run one after another, with at most four test files at once |
+
+  A lint batch or type check that outgrows its heap fails `npm test` on every machine, not only in the small container.
 - **Heavy commands take turns.** Every run still starts; test, build, lint and install commands wait until there is
   memory for them. A `PreToolUse` hook on `Bash` (`command-gate-hook.js`, given to local Claude coordinators through
   `--settings`) asks Bullpen over loopback, with a per-run token, before the command starts, so the wait counts neither
