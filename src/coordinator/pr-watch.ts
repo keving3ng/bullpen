@@ -80,15 +80,16 @@ export interface PrWatchRow {
   pr_url: string;
   since: string;
   unreachable_since: string | null;
+  write_refused_since: string | null;
 }
 
-export function insertPrWatch(db: DatabaseSync, row: Omit<PrWatchRow, 'unreachable_since'>): void {
+export function insertPrWatch(db: DatabaseSync, row: Omit<PrWatchRow, 'unreachable_since' | 'write_refused_since'>): void {
   db.prepare('INSERT OR REPLACE INTO pr_watches (run_id, project, ticket, pr_url, since, unreachable_since) VALUES (?, ?, ?, ?, ?, NULL)')
     .run(row.run_id, row.project, row.ticket, row.pr_url, row.since);
 }
 
 export function listPrWatches(db: DatabaseSync): PrWatchRow[] {
-  return db.prepare('SELECT run_id, project, ticket, pr_url, since, unreachable_since FROM pr_watches ORDER BY since').all() as unknown as PrWatchRow[];
+  return db.prepare('SELECT run_id, project, ticket, pr_url, since, unreachable_since, write_refused_since FROM pr_watches ORDER BY since').all() as unknown as PrWatchRow[];
 }
 
 export function deletePrWatch(db: DatabaseSync, runId: string): void {
@@ -97,6 +98,10 @@ export function deletePrWatch(db: DatabaseSync, runId: string): void {
 
 function setUnreachable(db: DatabaseSync, runId: string, since: string | null): void {
   db.prepare('UPDATE pr_watches SET unreachable_since = ? WHERE run_id = ?').run(since, runId);
+}
+
+export function setWriteRefused(db: DatabaseSync, runId: string, since: string | null): void {
+  db.prepare('UPDATE pr_watches SET write_refused_since = ? WHERE run_id = ?').run(since, runId);
 }
 
 export interface PrWatchHost {
@@ -161,7 +166,10 @@ export class PrWatches {
     }
     const stillUnread = step.kind === 'failed' && step.unread === true;
     if (row.unreachable_since !== null && !stillUnread) setUnreachable(this.host.db, row.run_id, null);
-    if (step.kind === 'wait') return;
+    if (step.kind === 'wait') {
+      if (row.write_refused_since !== null) setWriteRefused(this.host.db, row.run_id, null);
+      return;
+    }
     if (await this.host.finish(row, step.decision)) deletePrWatch(this.host.db, row.run_id);
   }
 }

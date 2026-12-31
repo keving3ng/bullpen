@@ -39,6 +39,7 @@ export interface RefusedReview {
   prUrl: string;
   message: string;
   onError: (message: string) => void;
+  refusedWrite?: { ending: string; isParked: boolean };
 }
 
 export interface Presentation {
@@ -63,6 +64,22 @@ export function proposalNote(path: ProposalRequest['path'], outcome: RepoProposa
   if (outcome.kind === 'already_filed') return `${path} was already filed in Workbench with this content.`;
   const where = outcome.review ? `filed ${path} in Kevin's Workbench review queue` : `published ${path} in Workbench without review, as it asks for no decision`;
   return `Bullpen ${where} (document ${outcome.docId}).${picturesNote(outcome.pictures, outcome.pictureProblems)}`;
+}
+
+function refusalNotice({ runId, ticketId, prUrl, refusedWrite }: RefusedReview, refusal: string): Pick<Notice, 'message' | 'ref' | 'text'> {
+  if (refusedWrite === undefined) {
+    return {
+      message: 'pr.review_refused',
+      ref: `pr-review-refused:${runId}`,
+      text: `${ticketId} is in Workbench review and its pull request ${prUrl} is decided, but Workbench will not let Bullpen move it out of review (${refusal}). Decide it in Workbench yourself.`,
+    };
+  }
+  const left = refusedWrite.isParked ? 'The ticket is now blocked with this reason.' : 'The ticket could not be parked either, so it still says it waits on the pull request.';
+  return {
+    message: 'pr.write_refused',
+    ref: `pr-write-refused:${runId}`,
+    text: `${ticketId}: pull request ${prUrl} ${refusedWrite.ending}, but for a day Workbench refused to record that on the ticket (${refusal}). Bullpen stopped trying. ${left} Update it in Workbench yourself.`,
+  };
 }
 
 export function createPresentation(deps: PresentationDeps): Presentation {
@@ -143,10 +160,8 @@ export function createPresentation(deps: PresentationDeps): Presentation {
       try {
         await deps.notify?.({
           kind: 'job_report',
-          message: 'pr.review_refused',
-          ref: `pr-review-refused:${review.runId}`,
           tickets: [{ id: review.ticketId }],
-          text: `${review.ticketId} is in Workbench review and its pull request ${review.prUrl} is decided, but Workbench will not let Bullpen move it out of review (${deps.redactor.redact(review.message)}). Decide it in Workbench yourself.`,
+          ...refusalNotice(review, deps.redactor.redact(review.message)),
         });
       } catch (error) {
         review.onError(errorMessage(error));

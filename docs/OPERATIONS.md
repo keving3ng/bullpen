@@ -117,7 +117,10 @@ check run or commit status is blocked, as a failed run is. A ticket that no long
 or blocked for another reason) is not overwritten. A ticket left in `review` by an older Bullpen is still finished
 from there; its block sends Workbench's withdrawal `reason`. GitHub not answering is logged once per outage and the PR stays watched; until one check
 succeeds, every check still requires the branch and base. A failed Workbench write keeps the watch and is
-retried at the next check. A watched PR whose project is no longer a PR-mode project is ended blocked. When a `push`
+retried at the next check. When Workbench has refused the write (a 4xx answer other than 408 or 429) for a day, the next
+refusal ends the watch: the ticket is blocked for Kevin with the refusal text, and he gets one notice naming the ticket,
+also when Workbench refuses that block too (run row `finalize_failed`). An outage never counts as a refusal, and a PR that
+waits again starts the day over (BULLPEN-748). A watched PR whose project is no longer a PR-mode project is ended blocked. When a `push`
 project's PR merges, its `health_url` gets the same deploy watch as a push-mode done.
 
 Before a run's first attempt Bullpen reads main for commits that name the ticket and lists up to 10 in the brief, each

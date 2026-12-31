@@ -2,8 +2,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { WorkbenchComment } from '../clients/workbench.js';
 import { appendEvent } from '../store/events.js';
+import type { Notice } from '../messaging/notifier.js';
 import { Redactor } from '../store/redact.js';
-import { TICKET_ID, PR_URL, dispatchAndWait, patches, prHarness, pullView } from './supervisor-harness.test.js';
+import { TICKET_ID, PR_URL, SECRETS, dispatchAndWait, patches, prHarness, pullView } from './supervisor-harness.test.js';
 import type { Harness } from './supervisor-harness.test.js';
 
 const HEAD = 'f'.repeat(40);
@@ -203,4 +204,86 @@ test('BULLPEN-617: a refused block at the unreadable limit is retried at the nex
   clock.setTime(OPENED_AT + 26 * HOUR);
   await h.sup.recheckPullRequests();
   assert.equal(h.events().filter((event) => event.kind === 'blocked').length, 1);
+});
+
+const MERGED_PULL = pullView({ state: 'closed', merged: true, mergeCommitSha: 'a'.repeat(40) });
+const watches = (h: Harness): unknown => h.db.prepare('SELECT COUNT(*) AS n FROM pr_watches').get()?.['n'];
+
+test('BULLPEN-748: ticket writes refused for a day end the watch, park the ticket if Workbench lets it, and tell Kevin once', async () => {
+  const always = Array.from({ length: 20 }, () => 422);
+  const cases = [
+    { name: 'merged, every write refused', options: { pullViews: [pullView(), MERGED_PULL] }, refusals: always, status: 'finalize_failed', parked: false, says: /was merged/ },
+    { name: 'merged, only the result refused', options: { pullViews: [pullView(), MERGED_PULL] }, refusals: [422, 422, 422], status: 'blocked', parked: true, says: /was merged/ },
+    { name: 'closed unmerged', options: { pullViews: [pullView(), pullView({ state: 'closed' })] }, refusals: always, status: 'finalize_failed', parked: false, says: /was closed without being merged/ },
+    { name: 'fix run', options: { ticketComments: [findingsComment()] }, refusals: always, status: 'finalize_failed', parked: false, says: /changes Gauntlet asked for/ },
+  ];
+  for (const { name, options, refusals, status, parked, says } of cases) {
+    const clock = new Date(OPENED_AT);
+    const notices: Notice[] = [];
+    const updateErrors: number[] = [];
+    const h = prHarness({ ...options, now: clock, updateErrors, notify: async (notice) => { notices.push(notice); } });
+    const runId = await dispatchAndWait(h);
+    updateErrors.push(...refusals);
+    await h.sup.recheckPullRequests();
+    clock.setTime(OPENED_AT + 23 * HOUR);
+    await h.restart().recheckPullRequests();
+    assert.deepEqual([watches(h), notices.length], [1, 0], `${name}: still retried within the day`);
+
+    clock.setTime(OPENED_AT + 24 * HOUR);
+    for (let beat = 0; beat < 3; beat += 1) await h.sup.recheckPullRequests();
+    assert.equal(watches(h), 0, name);
+    assert.equal(h.runRow(runId)?.['status'], status, name);
+    assert.deepEqual(notices.map(({ message, ref, tickets }) => [message, ref, tickets]), [['pr.write_refused', `pr-write-refused:${runId}`, [{ id: TICKET_ID }]]], name);
+    for (const part of [new RegExp(TICKET_ID), new RegExp(PR_URL), /update failed 422/, says]) assert.match(notices[0]?.text ?? '', part, name);
+    assert.equal(/could not be parked/.test(notices[0]?.text ?? ''), !parked, name);
+    assert.match(lastReason(h), /update failed 422/, name);
+    assert.equal(h.ticketStates.get(TICKET_ID)?.blocker?.reason.includes('update failed 422'), parked, name);
+  }
+});
+
+test('BULLPEN-748: an outage is not a refusal, and a pull request that waits again starts the day over', async () => {
+  const clock = new Date(OPENED_AT);
+  const updateErrors: number[] = [];
+  const down = prHarness({ now: clock, pullViews: [pullView(), MERGED_PULL], updateErrors });
+  await dispatchAndWait(down);
+  for (const hour of [0, 25, 50]) {
+    clock.setTime(OPENED_AT + hour * HOUR);
+    updateErrors.push(503, 503, 503);
+    await down.sup.recheckPullRequests();
+    assert.equal(watches(down), 1, `hour ${hour}`);
+  }
+  await down.sup.recheckPullRequests();
+  assert.equal(patches(down).at(-1)?.['status'], 'done');
+
+  const again = new Date(OPENED_AT);
+  const refusals: number[] = [];
+  const h = prHarness({ now: again, pullViews: [pullView(), pullView({ state: 'closed' }), pullView(), MERGED_PULL], updateErrors: refusals });
+  await dispatchAndWait(h);
+  refusals.push(422, 422);
+  await h.sup.recheckPullRequests();
+  again.setTime(OPENED_AT + HOUR);
+  await h.sup.recheckPullRequests();
+  again.setTime(OPENED_AT + 25 * HOUR);
+  await h.sup.recheckPullRequests();
+  assert.equal(watches(h), 1);
+  await h.sup.recheckPullRequests();
+  assert.equal(patches(h).at(-1)?.['status'], 'done');
+});
+
+test('BULLPEN-748: an outage while parking keeps the watch, and a refused-write notice that cannot be sent is recorded without its secret', async () => {
+  const clock = new Date(OPENED_AT);
+  const secret = SECRETS['github-token'] ?? '';
+  const updateErrors: number[] = [];
+  const h = prHarness({ now: clock, pullViews: [pullView(), MERGED_PULL], updateErrors, notify: async () => { throw new Error(`telegram down ${secret}`); } });
+  await dispatchAndWait(h);
+  updateErrors.push(422);
+  await h.sup.recheckPullRequests();
+  clock.setTime(OPENED_AT + 24 * HOUR);
+  updateErrors.push(422, 503, 503, 503);
+  await h.sup.recheckPullRequests();
+  assert.equal(watches(h), 1);
+  updateErrors.push(422);
+  await h.sup.recheckPullRequests();
+  assert.equal(watches(h), 0);
+  assert.deepEqual(h.events().filter((event) => event.payload['stage'] === 'pr_write_notice').map((event) => event.payload['message']), ['telegram down [redacted]']);
 });

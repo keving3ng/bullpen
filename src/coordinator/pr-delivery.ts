@@ -16,7 +16,7 @@ import { deploysOnMerge, mergeDeployDecision } from './merge-deploy.js';
 import type { DeployHistory } from './merge-deploy.js';
 import type { RedeployBar } from './deploy-retry.js';
 import { coordinatorAgent } from './paths.js';
-import { evaluatePull, insertPrWatch, prOpenPatch, PR_REVIEW_STATUS, waitsOnPull } from './pr-watch.js';
+import { evaluatePull, insertPrWatch, prOpenPatch, PR_REVIEW_STATUS, setWriteRefused, waitsOnPull } from './pr-watch.js';
 import type { PrBlocked, PrOutcome, PrStep, PrWatchRow } from './pr-watch.js';
 import { fixProgress, fixRequestOf, FIX_SOURCE, openFindings } from './gauntlet.js';
 import type { FixRequest } from './gauntlet.js';
@@ -27,7 +27,13 @@ import { heldForUnfiledProposal } from './unfiled-proposal.js';
 
 const REVIEW_REFUSED_STATUS = 'review_refused';
 const READY_STATUS = 'ready';
+const WRITE_REFUSED_STATUS = 'finalize_failed';
 const HTTP_FORBIDDEN = 403;
+const HTTP_CLIENT_ERROR_MIN = 400;
+const HTTP_SERVER_ERROR_MIN = 500;
+const PASSING_REFUSALS: readonly number[] = [408, 429];
+const FIX_ENDING = 'needs the changes Gauntlet asked for';
+const MAX_REFUSAL_CHARS = 300;
 const PR_WAIT_LIMIT_MS = 24 * 60 * 60_000;
 const EVERY_COMMENT = Number.MAX_SAFE_INTEGER;
 const REQUEUED_STATUS = FINAL_STATUS.requeued;
@@ -99,6 +105,28 @@ export interface PrDeliveryHost {
 
 function isForbidden(error: unknown): boolean {
   return error instanceof WorkbenchError && error.status === HTTP_FORBIDDEN;
+}
+
+function isRefusal(error: unknown): boolean {
+  if (!(error instanceof WorkbenchError) || PASSING_REFUSALS.includes(error.status)) return false;
+  return error.status >= HTTP_CLIENT_ERROR_MIN && error.status < HTTP_SERVER_ERROR_MIN;
+}
+
+function endingOf(url: string, merged: PrOutcome, next: DoneDecision | PrBlocked): string {
+  if (next.kind === 'done') return 'was merged';
+  if (next.deployRetry !== undefined) return 'was merged but is not deployed';
+  if (merged.kind === 'done') return `was merged, but the ticket is not finished: ${next.reason}`;
+  const own = `pull request ${url} `;
+  return next.reason.startsWith(own) ? next.reason.slice(own.length) : `was not merged: ${next.reason}`;
+}
+
+function refusedWriteDecision(url: string, ending: string, refusal: string): PrBlocked {
+  return {
+    kind: 'blocked',
+    reason: `pull request ${url} ${ending}, but for one day Workbench refused to record that on this ticket: ${refusal}`,
+    cause: 'user_input',
+    userAction: `1. Open ${url} and see what is left to do.\n2. If nothing is left, mark this ticket done yourself.\n3. If work is left, move this ticket back to Ready, so Bullpen runs it again.`,
+  };
 }
 
 export class PrDelivery {
@@ -196,7 +224,7 @@ export class PrDelivery {
         return true;
       }
       this.host.event('error', { ...context, payload: { runId: row.run_id, stage: 'pr_check', message: `could not queue the Gauntlet fix run, retrying at the next check: ${errorMessage(error)}` } });
-      return false;
+      return this.endAfterDayOfRefusals(row, wb, error, FIX_ENDING);
     }
     this.host.endRow(row.run_id, REQUEUED_STATUS, 'requeued');
     try {
@@ -257,7 +285,7 @@ export class PrDelivery {
         return true;
       }
       this.host.event('error', { ...context, payload: { runId: row.run_id, stage: 'pr_check', message: `workbench finalize failed, retrying at the next check: ${errorMessage(error)}` } });
-      return false;
+      return this.endAfterDayOfRefusals(row, wb, error, endingOf(row.pr_url, merged, next));
     }
     if (merged.kind === 'done') await this.recordMerge(row, wb, delivered);
     const outcome = outcomeEventFor(next);
@@ -351,6 +379,51 @@ export class PrDelivery {
     const pull = await reader.readPull(ref, token);
     const checks = pull.merged || pull.state === 'closed' ? undefined : await reader.readChecks(ref.slug, pull.headSha, token);
     return { ref, pull, step: evaluatePull(pull, checks, { ticketId, ref }) };
+  }
+
+  private async endAfterDayOfRefusals(row: PrWatchRow, wb: WorkbenchClient, error: unknown, ending: string): Promise<boolean> {
+    if (!isRefusal(error)) return false;
+    if (row.write_refused_since === null) {
+      setWriteRefused(this.host.db, row.run_id, this.host.now().toISOString());
+      return false;
+    }
+    if (!this.isDayOld(row.write_refused_since)) return false;
+    const refusal = this.host.redactor.redact(errorMessage(error)).slice(0, MAX_REFUSAL_CHARS);
+    const decision = refusedWriteDecision(row.pr_url, ending, refusal);
+    const parked = await this.parkRefused(row, wb, decision);
+    if (parked === 'unavailable') return false;
+    const isParked = parked === 'parked';
+    const status = isParked ? FINAL_STATUS.blocked : WRITE_REFUSED_STATUS;
+    this.host.endRow(row.run_id, status, status, this.host.redactor.redact(decision.reason));
+    await this.host.notifyRefusedReview({
+      runId: row.run_id,
+      ticketId: row.ticket,
+      prUrl: row.pr_url,
+      message: refusal,
+      refusedWrite: { ending: this.host.redactor.redact(ending), isParked },
+      onError: (failure) => this.host.event('error', { project: row.project, ticket: row.ticket, payload: { runId: row.run_id, stage: 'pr_write_notice', message: failure } }),
+    });
+    return true;
+  }
+
+  private async parkRefused(row: PrWatchRow, wb: WorkbenchClient, decision: PrBlocked): Promise<'parked' | 'refused' | 'unavailable'> {
+    const context = { project: row.project, ticket: row.ticket };
+    try {
+      await applyDecisionToWorkbench({
+        wb,
+        ticketId: row.ticket,
+        claimToken: undefined,
+        redact: (text) => this.host.redactor.redact(text),
+        retryDelayMs: this.host.finalizeBackoffMs,
+        withdrawReason: `Workbench refused for one day to record what happened to pull request ${row.pr_url}`,
+      }, decision);
+    } catch (error) {
+      this.host.event('error', { ...context, payload: { runId: row.run_id, stage: 'pr_check', message: `could not park the ticket after a day of refused writes: ${errorMessage(error)}` } });
+      return isRefusal(error) ? 'refused' : 'unavailable';
+    }
+    const outcome = outcomeEventFor(decision);
+    if (outcome !== undefined) this.host.event(outcome.kind, { ...context, payload: { runId: row.run_id, ...outcome.payload } });
+    return 'parked';
   }
 
   private async endRefusedReviewWatch(row: PrWatchRow, message: string): Promise<void> {

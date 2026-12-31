@@ -888,6 +888,7 @@ const ADDED_COLUMNS: { table: string; column: string; definition: string }[] = [
   { table: 'run_attempts', column: 'visual_allowed', definition: 'INTEGER' },
   { table: 'project_lifecycles', column: 'blocker', definition: 'TEXT' },
   { table: 'failover_switches', column: 'limit_until_ms', definition: 'INTEGER' },
+  { table: 'pr_watches', column: 'write_refused_since', definition: 'TEXT' },
 ];
 
 function hasColumn(db: DatabaseSync, table: string, column: string): boolean {
