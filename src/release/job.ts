@@ -14,7 +14,7 @@ import type { SelfDeployRecord } from '../coordinator/self-deploy-record.js';
 import { MAX_RUN_MS } from '../coordinator/supervisor.js';
 import type { RunSummary } from '../coordinator/supervisor.js';
 import { errorMessage } from '../errors.js';
-import { readResult } from '../read-result.js';
+import { readResult, type ReadResult } from '../read-result.js';
 import { fenceUntrusted } from '../untrusted.js';
 import { askButtons } from '../messaging/ask-buttons.js';
 import { withdrawQuestion } from '../messaging/decision-queue.js';
@@ -1241,17 +1241,16 @@ export class ReleaseJob {
   }
 
   private async culpritRange(plan: Plan): Promise<{ culpritFrom?: string; culpritHead?: string }> {
-    if (plan.candidate !== undefined || this.search !== undefined || plan.base === undefined || !(await this.sideBranches())) return {};
+    if (plan.candidate !== undefined || this.search !== undefined || plan.base === undefined) return {};
+    const branches = await this.sideBranches();
+    if (branches.read && !branches.value) return {};
     return { culpritFrom: plan.base, culpritHead: plan.head };
   }
 
-  private async sideBranches(): Promise<boolean> {
-    try {
-      return await this.deps.keg.takesReleaseBranches();
-    } catch (error) {
-      this.event('error', { stage: 'release_branch_support', message: errorMessage(error) });
-      return false;
-    }
+  private async sideBranches(): Promise<ReadResult<boolean>> {
+    const result = await readResult(() => this.deps.keg.takesReleaseBranches());
+    if (!result.read) this.event('error', { stage: 'release_branch_support', message: errorMessage(result.error) });
+    return result;
   }
 
   private async swapCredential(id: string, plan: Plan, old: string): Promise<{ id: string; token: string }> {
@@ -1524,7 +1523,15 @@ export class ReleaseJob {
 
   private async shipPassing(row: ReleaseRow, plan: Plan, search: FallbackSearch, findings: string | undefined): Promise<FallbackResult> {
     const holds = fallbackHolds(plan.tickets.filter((id) => !plan.reverted.includes(id)));
-    if (plan.base === undefined || holds.length === 0 || !(await this.sideBranches())) return 'refused';
+    if (plan.base === undefined || holds.length === 0) return 'refused';
+    const branches = await this.sideBranches();
+    if (!branches.read) {
+      this.keepHeld(row, plan, [...search.named.keys()]);
+      await this.retryUnbuilt(row, branches.error);
+      await this.sendBackNamed(row, search);
+      return 'retry_later';
+    }
+    if (!branches.value) return 'refused';
     await this.end(row, 'abandoned', 'the change was refused and names no ticket; smaller releases are tried', undefined, findings === undefined ? {} : { findings });
     this.keepHeld(row, plan, [...search.named.keys()]);
     this.search = search;
@@ -1615,17 +1622,23 @@ export class ReleaseJob {
 
   private async holdBlamed(row: ReleaseRow, plan: Plan, blamed: readonly string[], findings: string | undefined, retry = false): Promise<boolean> {
     const delivered = plan.tickets.filter((id) => !plan.reverted.includes(id));
-    if (plan.base === undefined || blamed.length === 0 || !blamed.every((id) => delivered.includes(id)) || blamed.length >= delivered.length || !(await this.sideBranches())) return false;
+    if (plan.base === undefined || blamed.length === 0 || !blamed.every((id) => delivered.includes(id)) || blamed.length >= delivered.length) return false;
+    const holdUntilBuilt = async (error: unknown): Promise<true> => {
+      recordHeld(this.deps.db, plan.mainRowId ?? row.id, [...plan.held, ...blamed], [...new Set([...plan.blamed, ...blamed])]);
+      await this.retryUnbuilt(row, error);
+      if (!retry) await this.sendBack(row, blamed, blamed, findings);
+      return true;
+    };
+    const branches = await this.sideBranches();
+    if (!branches.read) return holdUntilBuilt(branches.error);
+    if (!branches.value) return false;
     let candidate: Candidate;
     try {
       candidate = await this.deps.supervisor.buildCandidate(this.deps.projectName, { releaseId: randomBytes(RELEASE_ID_BYTES).toString('hex'), expectedHead: plan.mainHead, base: plan.base, held: [...plan.held, ...blamed], alreadyLive: plan.alreadyLive });
     } catch (error) {
       this.event('error', { stage: 'release_hold_failed', release: row.id, held: blamed, message: errorMessage(error) });
       if (error instanceof CandidateRefused) return false;
-      recordHeld(this.deps.db, plan.mainRowId ?? row.id, [...plan.held, ...blamed], [...new Set([...plan.blamed, ...blamed])]);
-      await this.retryUnbuilt(row, error);
-      if (!retry) await this.sendBack(row, blamed, blamed, findings);
-      return true;
+      return holdUntilBuilt(error);
     }
     try {
       const next = await this.candidatePlan(plan, candidate, blamed);

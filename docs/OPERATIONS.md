@@ -913,6 +913,9 @@ whole-main releases leave that block with the first release that carries their c
 `release_branch_prefix`; until it does, the job builds and submits no candidate: a refusal fails main's whole release,
 sends back the tickets it blames, and nothing ships until a fix lands on main. The two sections below on holding changes
 and smaller releases apply only while Keg says it accepts them.
+When Keg cannot be read (event `release_branch_support`), that is not taken for a no: the release is deferred with the
+same one-hour retry and three-try limit as other passing trouble, and the tickets the refusal named stay held and are
+sent back once (BULLPEN-783).
 
 **Tracing a failed test.** With release branches on, a failed test run of a whole-main release is rerun on the failing
 test files. If they pass, one ticket is filed and the whole release is deferred and tried again (once for the same

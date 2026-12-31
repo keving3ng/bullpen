@@ -132,6 +132,7 @@ interface Setup {
   candidateFails?: boolean;
   candidateError?: Error | undefined;
   mantaTakesSideBranches?: boolean;
+  branchSupportDown?: boolean;
   dependents?: string[];
   loosens?: string;
   testRun?: TestRun;
@@ -281,7 +282,10 @@ function setup(options: Setup = {}) {
       },
     },
     keg: {
-      takesReleaseBranches: async () => options.mantaTakesSideBranches ?? true,
+      takesReleaseBranches: async () => {
+        if (options.branchSupportDown === true) throw new KegError('keg is restarting', 503);
+        return options.mantaTakesSideBranches ?? true;
+      },
       liveCommit: async () => clock.base,
       selfDeploys: async () => {
         if (options.kegListDown === true) throw new KegError('keg unreachable', 0);
@@ -2707,6 +2711,39 @@ test('BULLPEN-515: a candidate that git could not fetch or push leaves main to b
     assert.deepEqual([h.runs.length, h.runs.at(-1)?.bundlePath, h.candidates.at(-1)?.held], [runs, CANDIDATE_BUNDLE, held], `${name}: the retry ships the rest`);
     assert.deepEqual(h.updates.map((update) => update.id), sentBack, `${name}: nothing is sent back twice`);
   }
+});
+
+test('BULLPEN-783: a refusal while Keg cannot say whether it takes release branches is retried, not final', async () => {
+  const labelled: ReleaseRunOutcome = { step: 'self-deploy', code: 5, output: ['reviewer critical [BULLPEN-94] (verified, bug, blocking): src/a.ts:3: breaks', 'reviewer critical (verified, bug, blocking): something is off', 'self-deploy failed: the reviewer blocked the change'].join('\n') };
+  const cases = [
+    ['a blamed ticket', blockedOn(['BULLPEN-95']), ['BULLPEN-95'], CANDIDATE_BUNDLE],
+    ['a ticket named beside an unplaced finding', labelled, ['BULLPEN-94'], CANDIDATE_BUNDLE],
+    ['no ticket named', UNNAMED_REFUSAL, [], '/seed/main.bundle'],
+  ] as const;
+  for (const [name, refusal, sentBack, retried] of cases) {
+    const options: Setup = { outcomes: [refusal], subjects: [...SUBJECTS], branchSupportDown: true };
+    const h = setup(options);
+    await h.beats(2);
+    assert.deepEqual([releaseStates(h), h.runs.length, h.candidates.length], [['deferred'], 1, 0], `${name}: put off, and not retried before the hour is up`);
+    assert.deepEqual([h.updates.map((update) => update.id), h.sent, h.filed], [sentBack, [], []], `${name}: only a named ticket goes back`);
+    assert.ok(h.stages().includes('release_branch_support'), `${name}: the failed read is logged`);
+    h.clock.now = new Date(h.clock.now.getTime() + 2 * HOUR_MS);
+    if (sentBack.length > 0) {
+      await h.beats(1);
+      assert.deepEqual([releaseStates(h), h.runs.length], [['deferred', 'deferred'], 1], `${name}: still down, put off again`);
+      h.clock.now = new Date(h.clock.now.getTime() + 2 * HOUR_MS);
+    }
+    options.branchSupportDown = false;
+    await h.beats(1);
+    assert.deepEqual([h.runs.length, h.runs.at(-1)?.bundlePath, releaseStates(h).at(-1)], [2, retried, 'submitted'], `${name}: the retry ships`);
+    assert.deepEqual(h.updates.map((update) => update.id), sentBack, `${name}: nothing is sent back twice`);
+  }
+});
+
+test('BULLPEN-783: a release is still traced when Keg cannot say whether it takes release branches, so a flaky test does not end it', async () => {
+  const h = setup({ accepted: false, branchSupportDown: true, outcomes: [failedRun({ kind: 'flaky', files: ['dist/a.test.js'] })], subjects: ['BULLPEN-94: setup timing'] });
+  await h.beats(1);
+  assert.deepEqual([h.runs[0]?.culpritFrom, h.runs[0]?.culpritHead, releaseStates(h)], [BASE, HEAD, ['deferred']]);
 });
 
 test('BULLPEN-515: a candidate that git never manages to build stops after three tries', async () => {
