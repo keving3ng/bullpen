@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { WorkbenchClient } from '../clients/workbench.js';
+import { readResult } from '../read-result.js';
 import { isFinalStatus } from '../workbench-contract.js';
 
 export interface LogOwnerProject {
@@ -58,17 +59,27 @@ async function openTicketForSameGiveUp(deps: LogOwnerDeps, db: DatabaseSync, pro
   return state === undefined || isFinalStatus(state.ticket.status) ? undefined : ticket;
 }
 
+async function isOpen(deps: LogOwnerDeps, ticket: string, warn: Warn): Promise<boolean> {
+  const state = await readResult(() => deps.workbench.getTicketState(ticket));
+  if (state.read) return !isFinalStatus(state.value.ticket.status);
+  warn(`could not read ${ticket}, looking for another owner: ${state.error instanceof Error ? state.error.message : String(state.error)}`);
+  return false;
+}
+
 function titleOf(text: string): string {
   const line = text.replace(/\s+/g, ' ').trim();
   return line.length <= TITLE_CHARS ? line : `${line.slice(0, TITLE_CHARS - 1)}\u2026`;
 }
 
-function keyOf(project: string, ref: string): string {
-  return `leon-log-${createHash('sha256').update(`${project}\n${ref}`).digest('hex').slice(0, KEY_HEX_CHARS)}`;
+function keyOf(project: string, ref: string, replaced: string | undefined): string {
+  const identity = [project, ref, ...(replaced === undefined ? [] : [replaced])].join('\n');
+  return `leon-log-${createHash('sha256').update(identity).digest('hex').slice(0, KEY_HEX_CHARS)}`;
 }
 
 export async function ownerTicketFor(deps: LogOwnerDeps, db: DatabaseSync, problem: LogProblem, warn: Warn): Promise<string> {
-  const earlier = earlierTicket(db, problem.ref) ?? (await openTicketForSameGiveUp(deps, db, problem, warn));
+  const replaced = earlierTicket(db, problem.ref);
+  const isReplacedOpen = replaced !== undefined && (await isOpen(deps, replaced, warn));
+  const earlier = isReplacedOpen ? replaced : await openTicketForSameGiveUp(deps, db, problem, warn);
   if (earlier !== undefined) {
     await deps.workbench.comment(earlier, `Happened again at ${problem.at}: ${problem.text}`);
     return earlier;
@@ -77,11 +88,11 @@ export async function ownerTicketFor(deps: LogOwnerDeps, db: DatabaseSync, probl
   const ticket = await deps.workbench.createTicket({
     projectId: project,
     title: `Leon log: ${titleOf(problem.text)}`,
-    description: ['Bullpen reported this problem to Leon\'s log with no ticket, so this ticket owns it.', '', problem.text, '', `Log ref: ${problem.ref}`].join('\n'),
+    description: ['Bullpen reported this problem to Leon\'s log with no ticket, so this ticket owns it.', ...(replaced === undefined ? [] : [`It happened before on ${replaced}, which is closed or could not be read.`]), '', problem.text, '', `Log ref: ${problem.ref}`].join('\n'),
     acceptance: '- The problem is fixed, or the ticket says why it needs no fix.\n- The same log ref does not come back.',
     labels: [LOG_OWNER_LABEL],
     status: 'needs_spec',
-    idempotencyKey: keyOf(project, problem.ref),
+    idempotencyKey: keyOf(project, problem.ref, replaced),
   });
   return ticket.id;
 }

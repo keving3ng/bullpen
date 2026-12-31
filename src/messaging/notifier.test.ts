@@ -754,12 +754,17 @@ test('LEON-LOG-7: an approval request sent again with the same ref replaces the 
 function fakeLogWorkbench() {
   const created: CreateTicketInput[] = [];
   const comments: { id: string; body: string }[] = [];
-  const closed = new Set<string>();
+  const closed = new Map<string, 'done' | 'cancelled'>();
   const unreadable = new Set<string>();
+  const byKey = new Map<string, WorkbenchTicket>();
   const workbench = {
     createTicket: async (input: CreateTicketInput): Promise<WorkbenchTicket> => {
+      const existing = byKey.get(input.idempotencyKey);
+      if (existing !== undefined) return existing;
       created.push(input);
-      return { id: `${input.projectId.toUpperCase()}-${created.length}`, projectId: input.projectId, title: input.title, description: input.description, acceptance: input.acceptance, status: input.status, version: 1, labels: input.labels, priority: 2, createdBy: 'bullpen-leon' };
+      const ticket = { id: `${input.projectId.toUpperCase()}-${created.length}`, projectId: input.projectId, title: input.title, description: input.description, acceptance: input.acceptance, status: input.status, version: 1, labels: input.labels, priority: 2, createdBy: 'bullpen-leon' };
+      byKey.set(input.idempotencyKey, ticket);
+      return ticket;
     },
     comment: async (id: string, body: string): Promise<void> => {
       comments.push({ id, body });
@@ -767,7 +772,7 @@ function fakeLogWorkbench() {
     getTicketState: async (id: string): Promise<TicketState> => {
       if (unreadable.has(id)) throw new Error('read failed');
       return {
-        ticket: { id, projectId: 'bullpen', title: '', description: '', acceptance: '', status: closed.has(id) ? 'done' : 'needs_spec', version: 1, labels: [], priority: 2, createdBy: 'bullpen-leon' },
+        ticket: { id, projectId: 'bullpen', title: '', description: '', acceptance: '', status: closed.get(id) ?? 'needs_spec', version: 1, labels: [], priority: 2, createdBy: 'bullpen-leon' },
         blocker: undefined,
       };
     },
@@ -810,12 +815,42 @@ test('BULLPEN-485: the same self-check give-up after a restart reuses its open t
   assert.deepEqual(fake.comments.map((comment) => comment.id), ['BULLPEN-1']);
   await giveUp(3, 'POUR-2');
   assert.equal(fake.created.length, 2, 'another leftover has its own ticket');
-  fake.closed.add('BULLPEN-1');
+  fake.closed.set('BULLPEN-1', 'done');
   await giveUp(4, 'POUR-1');
   assert.equal(fake.created.length, 3);
   fake.unreadable.add('BULLPEN-3');
   await giveUp(5, 'POUR-1');
   assert.equal(fake.created.length, 4, 'an unreadable ticket never leaves the problem without an owner');
+});
+
+test('BULLPEN-820: a repeat of a log ref whose ticket is closed or unreadable opens a new ticket that names it, and an open one gets the comment', async () => {
+  const fake = fakeLogWorkbench();
+  const logOwner = { workbench: fake.workbench, projects: [], fallbackProject: 'bullpen' };
+  const t = queueSetup(DAYTIME, ':memory:', { logOwner });
+  await t.ask('Waiting?');
+  let day = 0;
+  const ownerAfterRepeat = async (): Promise<unknown> => {
+    t.setNow(new Date(DAYTIME.getTime() + 25 * HOUR_MS * day++));
+    assert.equal(await t.notifier.notify({ kind: 'exception', ref: 'disk-warn', text: 'Disk is filling up.' }), 'logged');
+    return t.db.prepare("SELECT tickets FROM decision_queue WHERE ref = 'disk-warn' ORDER BY id DESC LIMIT 1").get()?.['tickets'];
+  };
+  assert.equal(await ownerAfterRepeat(), 'BULLPEN-1');
+  const cases: [string, () => unknown][] = [
+    ['done', () => fake.closed.set('BULLPEN-1', 'done')],
+    ['cancelled', () => fake.closed.set('BULLPEN-2', 'cancelled')],
+    ['unreadable', () => fake.unreadable.add('BULLPEN-3')],
+  ];
+  for (const [index, [state, change]] of cases.entries()) {
+    const earlier = `BULLPEN-${index + 1}`;
+    const next = `BULLPEN-${index + 2}`;
+    change();
+    assert.equal(await ownerAfterRepeat(), next, `${state}: a new ticket owns the repeat`);
+    assert.match(fake.created.at(-1)?.description ?? '', new RegExp(`\\b${earlier}\\b`), `${state}: the new ticket names the earlier one`);
+    fake.comments.length = 0;
+    assert.equal(await ownerAfterRepeat(), next, `${state}: the new open ticket keeps the next repeat`);
+    assert.deepEqual(fake.comments.map((comment) => comment.id), [next], state);
+  }
+  assert.equal(fake.created.length, 4);
 });
 
 test('LEON-LOG-9: every message that asks Kevin to act is a question, never a log entry', async () => {
