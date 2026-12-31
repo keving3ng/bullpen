@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { errorMessage } from '../errors.js';
-import type { OutboxAnswer, WorkbenchOutbox } from '../workbench-outbox.js';
+import type { OutboxAnswer, OutboxPost, WorkbenchOutbox } from '../workbench-outbox.js';
 
 export type UsageSource = 'coordinator' | 'leon_chat' | 'triage' | 'audit' | 'blog' | 'live_check' | 'router' | 'shadow_judge' | 'start_check' | 'question_check' | 'release_reviewer' | 'close_judge' | 'usage_probe';
 
@@ -146,6 +146,10 @@ export function createUsageRowSink(deps: UsageRowSinkDeps): UsageRowSink {
   const pending = (limit: number): UsageRow[] =>
     deps.db.prepare('SELECT * FROM usage_rows WHERE posted_at IS NULL AND refused_at IS NULL ORDER BY recorded_at LIMIT ?').all(limit).map(rowOf);
 
+  const refuse = (row: UsageRow, at: string): void => {
+    deps.db.prepare('UPDATE usage_rows SET refused_at = ? WHERE key = ?').run(at, row.key);
+  };
+
   const post = async (poster: UsageRowPoster, row: UsageRow): Promise<OutboxAnswer> => {
     let answer: 'taken' | 'refused';
     try {
@@ -156,7 +160,7 @@ export function createUsageRowSink(deps: UsageRowSinkDeps): UsageRowSink {
     }
     const at = now().toISOString();
     if (answer === 'refused') {
-      deps.db.prepare('UPDATE usage_rows SET refused_at = ? WHERE key = ?').run(at, row.key);
+      refuse(row, at);
       tell(`usage row refused by Workbench: ${row.key}`);
       return 'settled';
     }
@@ -165,8 +169,15 @@ export function createUsageRowSink(deps: UsageRowSinkDeps): UsageRowSink {
     return 'settled';
   };
 
+  const postOf = (poster: UsageRowPoster, row: UsageRow): OutboxPost => ({
+    key: `usage_row:${row.key}`,
+    lost: `the token use of one session${row.ticketId === null ? '' : ` on ${row.ticketId}`}`,
+    send: () => post(poster, row),
+    giveUp: () => refuse(row, now().toISOString()),
+  });
+
   const { poster } = deps;
-  if (poster !== undefined) deps.outbox.add({ pending: (limit) => pending(limit).map((row) => () => post(poster, row)), tell });
+  if (poster !== undefined) deps.outbox.add({ pending: (limit) => pending(limit).map((row) => postOf(poster, row)), tell });
 
   return {
     record(row) {
@@ -183,6 +194,10 @@ export function createUsageRowSink(deps: UsageRowSinkDeps): UsageRowSink {
       void deps.outbox.flush();
     },
   };
+}
+
+export function unsentUsageTimes(db: DatabaseSync): string[] {
+  return db.prepare('SELECT recorded_at FROM usage_rows WHERE posted_at IS NULL AND refused_at IS NULL').all().map((row) => String(row['recorded_at']));
 }
 
 export interface TicketUsage {

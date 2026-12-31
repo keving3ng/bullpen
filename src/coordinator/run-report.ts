@@ -3,7 +3,7 @@ import { WorkbenchError } from '../clients/workbench.js';
 import type { AgentRunReport, WorkbenchRunReporter } from '../clients/workbench.js';
 import { errorMessage } from '../errors.js';
 import { RELEASE_STOP_OUTCOME } from '../run-outcomes.js';
-import type { OutboxAnswer, WorkbenchOutbox } from '../workbench-outbox.js';
+import type { OutboxAnswer, OutboxPost, WorkbenchOutbox } from '../workbench-outbox.js';
 import type { Decision } from './finalize.js';
 
 export interface RunTally {
@@ -64,6 +64,14 @@ function pendingOf(row: Record<string, unknown>): PendingReport {
   };
 }
 
+function unsentReportRows(db: DatabaseSync): Array<Record<string, unknown>> {
+  return db.prepare('SELECT * FROM run_reports WHERE outcome IS NOT NULL AND posted_at IS NULL AND refused_at IS NULL ORDER BY started_at_ms').all();
+}
+
+export function unsentReportTimes(db: DatabaseSync): string[] {
+  return unsentReportRows(db).map((row) => new Date(Number(row['seen_at_ms'])).toISOString());
+}
+
 export function createRunReports(deps: RunReportsDeps): RunReports {
   const { db, outbox } = deps;
 
@@ -93,11 +101,14 @@ export function createRunReports(deps: RunReportsDeps): RunReports {
     return 'settled';
   };
 
-  outbox.add({
-    pending: () => db.prepare('SELECT * FROM run_reports WHERE outcome IS NOT NULL AND posted_at IS NULL AND refused_at IS NULL ORDER BY started_at_ms').all()
-      .map(pendingOf).map((pending) => () => post(pending)),
-    tell,
+  const postOf = (pending: PendingReport): OutboxPost => ({
+    key: `run_report:${pending.report.runKey}`,
+    lost: `the report of a run on ${pending.report.taskId}`,
+    send: () => post(pending),
+    giveUp: () => settle(pending.report.runKey, 'refused_at'),
   });
+
+  outbox.add({ pending: () => unsentReportRows(db).map(pendingOf).map(postOf), tell });
 
   const stored = (runId: string, write: () => void): void => {
     try {

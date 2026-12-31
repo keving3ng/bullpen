@@ -421,7 +421,9 @@ to read on a phone:
    could not be read, so a quiet message never stands for an unread one (BULLPEN-705). `Stuck over a day:` (BULLPEN-763)
    counts what Bullpen itself still waits on or retries after 24 h: pull requests not merged, its own update put off,
    weekly reviews put off, deploys waiting for their retry, and work folders kept because their work could not be saved.
-   The details name the tickets.
+   The details name the tickets. Notices, run reports, preflight results and usage rows unsent for over a day are counted
+   too, but only as a `warn` event with stage `brief_not_sent_yet` until Kevin approves the line (BULLPEN-776).
+   A new table in `src/store/db.ts` must be listed in `src/saved-waits.test.ts` with who reports it (BULLPEN-791).
    The digest: peak usage at or above those levels, overflow spend (when above $0) and the self-audit line.
 
 The brief also says what was published since the last brief (only the documents Bullpen published without review).
@@ -2003,6 +2005,10 @@ row, the end of a run and startup each start a round, and every round sends what
 held back goes out with the next usage row, without waiting for another run to end. When one endpoint does not answer,
 the round goes on with the other.
 
+A post that keeps failing is given up after 7 days (BULLPEN-791): its row is marked refused, an `error` event with stage
+`workbench_outbox` names it, and Leon's log says what was lost. A run container gives up on output Bullpen has not taken
+for 12 hours: it stops the command and keeps the output in its spool file.
+
 ## Agent run reports for Workbench (BULLPEN-222)
 
 Each coordinator run posts one report to Workbench's `POST /api/agent-runs` when it ends
@@ -2212,7 +2218,8 @@ the Telegram client.
   steps aside, so the ones behind it and new ones are still tried; after 3 failures in one pass the pass stops. After 1440 resends (about a day)
   Bullpen gives the notice up, deletes it, and puts "Telegram kept refusing a message" with its text in Leon's log and so
   in the next brief (BULLPEN-763). Every new retry goes through `tryWithLimit` in `src/retry-limit.ts`, which refuses to
-  run without a limit and a gave-up handler. At most 100 wait; past that a failed send, or a new notice behind them, throws as before. A queued
+  run without a limit and a text that says what is lost. The morning brief is given up after 23 hours; the note about waiting
+  decisions is never given up, and each day of refusals leaves an `error` event with stage `notice_still_trying` (BULLPEN-791). At most 100 wait; past that a failed send, or a new notice behind them, throws as before. A queued
   `exception` or `rule_fired` notice is checked against the daily cap again when resent, and held for the brief past it. A notice whose
   stored text differs from the sent text is never queued. A send that timed out after Telegram
   accepted it may still arrive more than once, once per try that timed out that way. This is accepted (BULLPEN-348):

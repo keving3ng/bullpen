@@ -1,15 +1,17 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import type { DatabaseSync } from 'node:sqlite';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openDatabase } from '../store/db.js';
 import { Redactor } from '../store/redact.js';
-import { appendEvent } from '../store/events.js';
+import { appendEvent, listEvents } from '../store/events.js';
 import { latestReport } from '../store/report-details.js';
 import type { Job } from '../store/jobs.js';
 import { createBriefRunner, createDigestRunner } from './brief.js';
 import { createNotifier } from './notifier.js';
+import type { Notifier } from './notifier.js';
 import { SendFailure } from './send-failure.js';
 import type { JobRunResult } from '../scheduler/scheduler.js';
 
@@ -213,4 +215,51 @@ test('BULLPEN-491: a question that arrives after a brief with nothing waiting is
   await app.ask('Buy the second disk?');
   assert.equal(h.chat.size, 1, h.texts().join('\n---\n'));
   assert.deepEqual(h.chat.get(100)?.buttons, BRIEF_BUTTONS);
+});
+
+const MINUTE_MS = 60_000;
+const errorsAt = (db: DatabaseSync, stage: string): number => listEvents(db, 0, 10_000).filter((event) => event.kind === 'error' && event.payload['stage'] === stage).length;
+
+async function resendEveryMinute(notifier: Pick<Notifier, 'resendPending'>, times: number): Promise<number> {
+  let failures = 0;
+  for (let count = 0; count < times; count += 1) {
+    try {
+      await notifier.resendPending();
+    } catch {
+      failures += 1;
+    }
+  }
+  return failures;
+}
+
+test('BULLPEN-791: a daily update Telegram refuses for 23 hours is given up, and Kevin is told what was lost', async (t) => {
+  const h = chatHarness(t);
+  const app = h.start();
+  h.setDown(true);
+  await app.brief(TUESDAY);
+  await resendEveryMinute(app.notifier, 40);
+  assert.equal(app.db.prepare('SELECT unsent FROM decision_summary').get()?.['unsent'], 1, 'still trying on the first day');
+  h.setNow(new Date(TUESDAY.getTime() + 23 * 60 * MINUTE_MS));
+  assert.equal(await resendEveryMinute(app.notifier, 1), 1);
+  assert.equal(app.db.prepare('SELECT 1 FROM decision_summary').get(), undefined);
+  h.setDown(false);
+  await app.notifier.resendPending();
+  assert.equal(h.chat.size, 1, h.texts().join('\n---\n'));
+  assert.match(h.texts()[0] ?? '', /Telegram kept refusing a message, so I stopped sending it[^]*the daily update: Yesterday/);
+});
+
+test('BULLPEN-791: the note about waiting decisions is never given up; a day of refusals is recorded, and it goes out when Telegram answers', async (t) => {
+  const h = chatHarness(t);
+  const app = h.start();
+  await app.ask('Buy the second disk?');
+  h.setDown(true);
+  h.setNow(new Date('2026-12-02T14:00:00Z'));
+  assert.equal(await resendEveryMinute(app.notifier, 40), 40);
+  assert.equal(errorsAt(app.db, 'notice_still_trying'), 0);
+  h.setNow(new Date('2026-12-03T14:00:00Z'));
+  await resendEveryMinute(app.notifier, 1);
+  assert.equal(errorsAt(app.db, 'notice_still_trying'), 1);
+  h.setDown(false);
+  await app.notifier.resendPending();
+  assert.deepEqual(h.texts(), ['1 decision waiting.']);
 });

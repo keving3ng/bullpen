@@ -375,6 +375,8 @@ function queueHost(deps: NotifierDeps): QueueHost {
       if (opts.noLinkPreview === true) options.noLinkPreview = true;
       return deps.send(text, options);
     },
+    retries: retryStore(deps, false),
+    keptRetries: retryStore(deps, true),
     recordSent: (kind, ref, text, messageId) => record(deps, { kind, text, ...(ref === undefined ? {} : { ref }) }, text, { sent: true, held: false, messageId }),
   };
   const edit = deps.edit;
@@ -410,6 +412,10 @@ function sendOptionsFor(pending: PendingSend, silent: boolean, noRetry = false):
 function pendingCount(deps: NotifierDeps): number {
   const row = deps.db.prepare('SELECT COUNT(*) AS n FROM notices WHERE pending_send IS NOT NULL').get();
   return Number(row?.['n'] ?? 0);
+}
+
+export function unsentNoticeTimes(db: DatabaseSync): string[] {
+  return db.prepare('SELECT ts FROM notices WHERE pending_send IS NOT NULL').all().map((row) => String(row['ts']));
 }
 
 function queueNotice(deps: NotifierDeps, notice: Notice, text: string, pending: PendingSend, silent: boolean): NotifyResult {

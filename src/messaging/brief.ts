@@ -1018,7 +1018,11 @@ async function staleWaitsOrUndefined(deps: BriefRunnerDeps, unread: string[]): P
 
 async function stuckWorkOrEmpty(deps: BriefRunnerDeps, now: Date, unread: string[]): Promise<{ stuckWork?: readonly StuckItem[] }> {
   if (deps.stuckWork === undefined) return {};
-  const { items, failures } = await deps.stuckWork(now);
+  const { items, notShown, failures } = await deps.stuckWork(now);
+  if (notShown.length > 0) {
+    const oldest = notShown.map(({ since }) => since).sort()[0];
+    appendEvent(deps.db, deps.redactor, { actor: BRIEF_ACTOR, kind: 'warn', payload: { stage: 'brief_not_sent_yet', count: notShown.length, oldest } });
+  }
   for (const { source, error } of failures) {
     logSendFailure(deps, 'brief_stuck_work', error);
     unread.push(source);

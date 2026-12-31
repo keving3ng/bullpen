@@ -7,6 +7,7 @@ import { openDatabase } from '../store/db.js';
 import { appendEvent, listEvents } from '../store/events.js';
 import { Redactor } from '../store/redact.js';
 import { createUsageRowSink } from '../usage/usage-rows.js';
+import { quietRetries } from '../quiet-retries.js';
 import { createWorkbenchOutbox } from '../workbench-outbox.js';
 import { recordReadings } from '../usage/readings.js';
 import type { LineSink } from './line-fold.js';
@@ -101,7 +102,7 @@ function bullpen(): Bullpen {
     checkpoint: () => {},
   };
   const replay = (): Replayed => {
-    const usage = new RunUsage({ db, usageRows: createUsageRowSink({ db, outbox: createWorkbenchOutbox(), poster: undefined, now }), now }, { runId: RUN_ID, ticketId: 'POUR-3', budgetUsd: 5 });
+    const usage = new RunUsage({ db, usageRows: createUsageRowSink({ db, outbox: createWorkbenchOutbox(quietRetries(db)), poster: undefined, now }), now }, { runId: RUN_ID, ticketId: 'POUR-3', budgetUsd: 5 });
     const target = {
       lastOutputAtMs: 0, lastMilestone: undefined, lastCommand: undefined, deployCommandsSeen: 0, visualSwitch: undefined,
       outputCutShort: false, commands: new RunCommands(), suiteRuns: new SuiteRuns('test runner'), toolCalls: new OpenToolCalls(), firstCall: new FirstCall(), usage,

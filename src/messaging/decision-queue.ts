@@ -3,6 +3,8 @@ import { latestFireAtOrBefore, localParts, parseSchedule } from '../scheduler/sc
 import { appendEvent } from '../store/events.js';
 import { listJobs } from '../store/jobs.js';
 import type { Redactor } from '../store/redact.js';
+import { forgetRetry, tryWithLimit } from '../retry-limit.js';
+import type { RetryLimit, RetryStore } from '../retry-limit.js';
 import type { NoticeButton } from './notifier.js';
 import { isSendFailure } from './send-failure.js';
 import { recordWithdrawnButton } from './withdrawn-buttons.js';
@@ -22,6 +24,11 @@ const LOG_VIEW_DAYS = 7;
 export const LOG_VIEW_MS = LOG_VIEW_DAYS * DAY_MS;
 const LOG_SHOWN_MAX = 30;
 const TWO_DIGITS = 2;
+const HOUR_MS = 60 * 60 * 1000;
+const MIN_TRIES = 30;
+const DAILY_UPDATE_LIMIT: RetryLimit = { tries: 10_000, within: 23 * HOUR_MS, atLeast: MIN_TRIES };
+const SUMMARY_LIMIT: RetryLimit = { tries: 10_000, within: DAY_MS, atLeast: MIN_TRIES };
+const SUMMARY_RETRY_KEY = 'decision_summary';
 
 export const DECISION_KINDS = ['question', 'approval_request'] as const;
 export const LOG_KINDS = ['exception', 'job_report', 'rule_fired', 'prototype_news'] as const;
@@ -66,6 +73,8 @@ export interface QueueHost {
   edit?: (messageId: number, text: string, buttons: NoticeButton[]) => Promise<void>;
   remove?: (messageId: number) => Promise<void>;
   setButtons?: (messageId: number, buttons: NoticeButton[]) => Promise<void>;
+  retries: RetryStore;
+  keptRetries: RetryStore;
   recordSent: (kind: DecisionKind | 'command_reply' | 'brief', ref: string | undefined, text: string, messageId: number | null) => void;
 }
 
@@ -331,19 +340,28 @@ async function refreshDailyUpdate(host: QueueHost, row: SummaryRow, lead: string
   log(host, { action: 'summary_edited' });
 }
 
+function dailyUpdateKey(ref: string | null): string {
+  return `daily_update:${ref ?? ''}`;
+}
+
 async function sendDailyUpdate(host: QueueHost, row: SummaryRow, lead: string): Promise<'sent' | 'queued'> {
   const { text, buttons } = dailyUpdate(host.db, host.now(), lead, row.answered);
-  let ids: readonly number[] | void;
-  try {
-    ids = await host.send(text, { silent: host.overnight(), layout: false, buttons });
-  } catch (cause) {
-    if (!isSendFailure(cause) || !cause.retryable) {
-      host.db.prepare('DELETE FROM decision_summary WHERE id = 1').run();
-      throw cause;
-    }
-    log(host, { stage: 'daily_update_send', message: errorText(cause) }, 'error');
+  const sent = await tryWithLimit(host.retries, {
+    key: dailyUpdateKey(row.leadRef),
+    lost: `the daily update: ${lead}`,
+    limit: DAILY_UPDATE_LIMIT,
+    isRetryable: (cause) => isSendFailure(cause) && cause.retryable,
+    run: () => host.send(text, { silent: host.overnight(), layout: false, buttons }),
+  });
+  if (sent.kind === 'again') {
+    log(host, { stage: 'daily_update_send', message: errorText(sent.cause), ...(sent.unsaid === undefined ? {} : { unsaid: sent.unsaid }) }, 'error');
     return 'queued';
   }
+  if (sent.kind !== 'ok') {
+    host.db.prepare('DELETE FROM decision_summary WHERE id = 1').run();
+    throw sent.cause;
+  }
+  const ids = sent.value;
   const messageId = ids !== undefined && ids.length === 1 ? ids[0] ?? null : null;
   host.db.prepare('UPDATE decision_summary SET message_id = ?, ts = ?, text = ?, buttons = ?, unsent = 0 WHERE id = 1').run(messageId, host.now().toISOString(), text, JSON.stringify(buttons));
   host.recordSent('brief', row.leadRef ?? undefined, text, messageId);
@@ -354,6 +372,7 @@ async function sendDailyUpdate(host: QueueHost, row: SummaryRow, lead: string): 
 
 async function retireSummary(host: QueueHost, row: SummaryRow): Promise<void> {
   host.db.prepare('DELETE FROM decision_summary WHERE id = 1').run();
+  if (row.lead !== null) forgetRetry(host.db, dailyUpdateKey(row.leadRef));
   if (row.messageId === null) return;
   if (row.lead === null) {
     await removeSummary(host, row.messageId);
@@ -393,6 +412,18 @@ export async function postDailyUpdate(host: QueueHost, update: { ref: string; le
   return row === undefined ? 'queued' : sendDailyUpdate(host, row, update.lead);
 }
 
+async function sendSummary(host: QueueHost, wanted: { text: string; buttons: NoticeButton[] }): Promise<readonly number[] | void> {
+  const sent = await tryWithLimit(host.keptRetries, {
+    key: SUMMARY_RETRY_KEY,
+    lost: `the note about waiting decisions: ${wanted.text}`,
+    limit: SUMMARY_LIMIT,
+    isRetryable: () => true,
+    run: () => host.send(wanted.text, { silent: host.overnight(), layout: false, buttons: wanted.buttons }),
+  });
+  if (sent.kind !== 'ok') throw sent.cause;
+  return sent.value;
+}
+
 export async function refreshSummary(host: QueueHost, options: { editOnly?: boolean; newsletter?: boolean } = {}): Promise<void> {
   const row = summaryRow(host.db);
   if (row !== undefined && row.lead !== null) {
@@ -401,6 +432,7 @@ export async function refreshSummary(host: QueueHost, options: { editOnly?: bool
   }
   const wanted = wantedSummary(host.db, host.now(), row?.answered ?? 0);
   if (wanted === undefined) {
+    forgetRetry(host.db, SUMMARY_RETRY_KEY);
     if (row === undefined) return;
     host.db.prepare('DELETE FROM decision_summary WHERE id = 1').run();
     if (row.messageId === null) return;
@@ -420,7 +452,7 @@ export async function refreshSummary(host: QueueHost, options: { editOnly?: bool
   host.db
     .prepare('INSERT INTO decision_summary (id, message_id, ts, text, buttons, answered) VALUES (1, NULL, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET message_id = NULL, ts = excluded.ts, text = excluded.text, buttons = excluded.buttons')
     .run(host.now().toISOString(), wanted.text, buttons, row?.answered ?? 0);
-  const ids = await host.send(wanted.text, { silent: host.overnight(), layout: false, buttons: wanted.buttons });
+  const ids = await sendSummary(host, wanted);
   const messageId = ids !== undefined && ids.length === 1 ? ids[0] ?? null : null;
   host.db.prepare('UPDATE decision_summary SET message_id = ? WHERE id = 1').run(messageId);
   log(host, { action: 'summary_sent' });

@@ -1,4 +1,5 @@
 import { errorMessage } from '../../errors.js';
+import { openDatabase } from '../../store/db.js';
 import { killProcessGroup, SIGNAL_EXIT_CODE, streamChild } from '../attempt.js';
 import type { ChildProcessLike } from '../attempt.js';
 import type { SendBatch } from './contract.js';
@@ -57,7 +58,9 @@ async function collectOrReport(collect: Report['collect'], redact: Report['redac
 
 export async function report(run: Report): Promise<void> {
   const { child, spool, spoolPath, runId, send, log } = run;
-  const delivery = new Delivery({ spool, runId, send, log });
+  const counts = openDatabase(':memory:');
+  const retries = { db: counts, now: () => new Date(), tellLost: async (lost: string) => log(`gave up sending ${lost}`), reportError: log };
+  const delivery = new Delivery({ spool, runId, send, log, retries });
   if (child !== undefined) {
     for (const signal of ['SIGINT', 'SIGTERM'] as const) process.once(signal, () => killProcessGroup(child, signal));
   }
@@ -73,5 +76,6 @@ export async function report(run: Report): Promise<void> {
   delivery.finish();
   const failure = await refused;
   spool.close();
+  counts.close();
   if (failure !== undefined) throw failure;
 }

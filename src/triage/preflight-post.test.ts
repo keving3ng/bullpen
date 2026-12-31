@@ -8,6 +8,7 @@ import { openDatabase } from '../store/db.js';
 import { listEvents } from '../store/events.js';
 import { deleteHold, upsertHold } from '../store/holds.js';
 import { Redactor } from '../store/redact.js';
+import { quietRetries } from '../quiet-retries.js';
 import { createWorkbenchOutbox } from '../workbench-outbox.js';
 import { capabilityFingerprint, CAPABILITY_STALE_MS } from './capability-ledger.js';
 import type { CapabilityConfig } from './capability-ledger.js';
@@ -44,7 +45,7 @@ function bullpen(...tickets: WorkbenchTaskDetail[]) {
     return new Response('{}');
   };
   const capability: CapabilityConfig = { get projects() { return state.projects; }, isProtected: () => false };
-  const outbox = createWorkbenchOutbox();
+  const outbox = createWorkbenchOutbox(quietRetries(db));
   const preflightPosts = connectPreflightPosts({
     db, outbox, now, poster: createWorkbenchPreflightPoster({ baseUrl: 'http://workbench.test', agent: 'bullpen', fetch }),
     fingerprint: () => capabilityFingerprint(capability), everySeconds: 1_800, onError: (message) => errors.push(message),

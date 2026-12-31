@@ -48,6 +48,7 @@ import { createCoordExec, KILL_ALL_COORD_PROCESSES, removeTreeCommand } from './
 import type { CoordExec } from './coord-exec.js';
 import { createUsageRowSink } from '../usage/usage-rows.js';
 import { createRunReports } from './run-report.js';
+import { quietRetries } from '../quiet-retries.js';
 import { createWorkbenchOutbox } from '../workbench-outbox.js';
 
 const FIXTURE_DIR = join(dirname(fileURLToPath(import.meta.url)), '../../test/fixtures');
@@ -788,7 +789,7 @@ export function makeHarness(options: FakeOptions): Harness {
     },
     discard: () => undefined,
   };
-  const outbox = createWorkbenchOutbox();
+  const outbox = createWorkbenchOutbox(quietRetries(db));
   const runReports = createRunReports({
     db, outbox, now: () => options.now ?? new Date('2026-12-01T12:00:00Z'),
     onError: (message) => { throw new Error(message); },
@@ -1181,7 +1182,7 @@ export function rebuildSaved(db: DatabaseSync, run: RecordedRun): Rebuilt {
   const redactor = new Redactor();
   const now = (): Date => new Date('2026-12-01T12:00:00Z');
   const project: ProjectConfig = { name: 'overpour', kind: 'code', workbenchProject: 'pour', repo: PROJECT_REPO, testCommand: ['npm', 'run', 'build'], deploy: { kind: 'keg', kegService: 'overpour', deployCommand: ['npm', 'run', 'homelab:deploy'] }, ...run.project };
-  const usageRows = createUsageRowSink({ db, outbox: createWorkbenchOutbox(), poster: undefined, now });
+  const usageRows = createUsageRowSink({ db, outbox: createWorkbenchOutbox(quietRetries(db)), poster: undefined, now });
   const sink: LineSink = {
     event: (event) => { appendEvent(db, redactor, { actor: 'rebuild', kind: event.kind, payload: event.payload }); },
     notice: (kind, payload) => { appendEvent(db, redactor, { actor: 'rebuild', kind, payload }); },

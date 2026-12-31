@@ -11,6 +11,7 @@ import { Redactor } from '../store/redact.js';
 import { meteredQuery } from './model-calls.js';
 import { createUsageRowSink, unknownUsage, usageBySource, usageByTicket, usageRowKey } from './usage-rows.js';
 import type { UsageRow, UsageRowPoster } from './usage-rows.js';
+import { quietRetries } from '../quiet-retries.js';
 import { createWorkbenchOutbox } from '../workbench-outbox.js';
 
 const NOW = new Date('2026-12-18T09:30:00Z');
@@ -42,7 +43,7 @@ test('BULLPEN-219: a retried post and a claim transfer that reports the same ses
   const db = openDatabase(':memory:');
   const bench = fakeWorkbench();
   const errors: string[] = [];
-  const outbox = createWorkbenchOutbox();
+  const outbox = createWorkbenchOutbox(quietRetries(db));
   const sink = createUsageRowSink({ db, outbox, poster: bench, onError: (message) => errors.push(message), now: () => NOW });
   bench.down = true;
   sink.record(coordinatorRow('sess-1', 'BULLPEN-7', 100));
@@ -67,7 +68,7 @@ test('BULLPEN-219: an attempt stored unknown at its start is filled once by its 
   const db = openDatabase(':memory:');
   const bench = fakeWorkbench();
   let now = NOW;
-  const outbox = createWorkbenchOutbox();
+  const outbox = createWorkbenchOutbox(quietRetries(db));
   const sink = createUsageRowSink({ db, outbox, poster: bench, now: () => now });
   const started = { ...coordinatorRow('sess-5', 'BULLPEN-7', 0), ...unknownUsage() };
   sink.record(started);
@@ -93,7 +94,7 @@ test('BULLPEN-219: a fill that arrives while the row is being sent is sent too',
       return bench.post(row);
     },
   };
-  const outbox = createWorkbenchOutbox();
+  const outbox = createWorkbenchOutbox(quietRetries(db));
   const sink = createUsageRowSink({ db, outbox, poster, now: () => NOW });
   sink.record({ ...ended, ...unknownUsage() });
   await outbox.flush();
@@ -103,7 +104,7 @@ test('BULLPEN-219: a fill that arrives while the row is being sent is sent too',
 test('BULLPEN-387: an interrupted row reported again with a real result line takes the measured counts and drops its flags', async () => {
   const db = openDatabase(':memory:');
   const posted = new Map<string, UsageRow>();
-  const outbox = createWorkbenchOutbox();
+  const outbox = createWorkbenchOutbox(quietRetries(db));
   const sink = createUsageRowSink({ db, outbox, poster: { async post(row) { posted.set(row.key, row); return 'taken'; } }, now: () => NOW });
   const interrupted: UsageRow = { ...coordinatorRow('sess-9', 'BULLPEN-7', 7), outputTokens: null, flags: ['interrupted', 'output_placeholder'] };
   sink.record(interrupted);
@@ -144,7 +145,7 @@ test('BULLPEN-219: a volume from before unknown counts keeps its rows; a pending
 test('BULLPEN-219: a refused row does not hold up the rest, a backlog drains in one flush, and a failing reporter never fails the caller', async () => {
   const db = openDatabase(':memory:');
   const bench = fakeWorkbench();
-  const outbox = createWorkbenchOutbox();
+  const outbox = createWorkbenchOutbox(quietRetries(db));
   const sink = createUsageRowSink({ db, outbox, poster: bench, now: () => NOW, onError: () => { throw new Error('event log locked'); } });
   bench.down = true;
   bench.refuse.add('sess-0:BULLPEN-7');
@@ -159,7 +160,7 @@ test('BULLPEN-219: a refused row does not hold up the rest, a backlog drains in 
 test('BULLPEN-219: work with no ticket is one unattributed row per turn, also on a resumed session', async () => {
   const db = openDatabase(':memory:');
   const bench = fakeWorkbench();
-  const outbox = createWorkbenchOutbox();
+  const outbox = createWorkbenchOutbox(quietRetries(db));
   const sink = createUsageRowSink({ db, outbox, poster: bench, now: () => NOW });
   const modelUsage = { 'claude-opus-5-6': { inputTokens: 10, outputTokens: 20, cacheReadInputTokens: 30, cacheCreationInputTokens: 40, webSearchRequests: 0, costUSD: 0.25 } };
   let turn = 0;
@@ -187,7 +188,7 @@ test('BULLPEN-386: an unticketed result stores model_usage as null without model
   ];
   for (const [name, modelUsage, stored] of cases) {
     const db = openDatabase(':memory:');
-    const outbox = createWorkbenchOutbox();
+    const outbox = createWorkbenchOutbox(quietRetries(db));
     const sink = createUsageRowSink({ db, outbox, poster: fakeWorkbench(), now: () => NOW });
     const result = { type: 'result', subtype: 'success', is_error: false, session_id: 'tess-9', uuid: 'turn-1', total_cost_usd: 0.25, modelUsage } as unknown as SDKMessage;
     const metered = meteredQuery(() => (async function* (): AsyncGenerator<SDKMessage> { yield result; })(), db, new Redactor(), 'triage', sink);
@@ -199,7 +200,7 @@ test('BULLPEN-386: an unticketed result stores model_usage as null without model
 test('BULLPEN-219: an unticketed SDK call stays visible as unknown, never zero, when its totals are unknown or it ends without a result', async () => {
   const db = openDatabase(':memory:');
   const bench = fakeWorkbench();
-  const outbox = createWorkbenchOutbox();
+  const outbox = createWorkbenchOutbox(quietRetries(db));
   const sink = createUsageRowSink({ db, outbox, poster: bench, now: () => NOW });
   const init = { type: 'system', subtype: 'init', session_id: 'tess-1', uuid: 'init-1' } as unknown as SDKMessage;
   const unknownTurn = { type: 'result', subtype: 'success', is_error: false, session_id: 'leon-2', uuid: 'turn-9', total_cost_usd: undefined, modelUsage: undefined } as unknown as SDKMessage;

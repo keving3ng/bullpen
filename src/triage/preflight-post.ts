@@ -3,8 +3,9 @@ import type { DatabaseSync } from 'node:sqlite';
 import { WorkbenchError } from '../clients/workbench.js';
 import type { PreflightPoster, PreflightReason, PreflightWireResult, WorkbenchTicket } from '../clients/workbench.js';
 import { errorMessage } from '../errors.js';
+import { failingSince } from '../retry-limit.js';
 import { activeHold } from '../store/holds.js';
-import type { OutboxAnswer, WorkbenchOutbox } from '../workbench-outbox.js';
+import type { OutboxAnswer, OutboxPost, WorkbenchOutbox } from '../workbench-outbox.js';
 import { CAPABILITY_STALE_MS } from './capability-ledger.js';
 import type { CapabilityGap, CapabilityReason, CapabilityVerdict } from './preflight.js';
 
@@ -12,6 +13,7 @@ const MS_PER_SECOND = 1_000;
 const RESULTS_PER_POST = 500;
 const REASONS_PER_RESULT = 5;
 const CONFIG_KEY = 'config';
+const RETRY_KEY = 'preflight_results';
 const REFUSED_STATUSES: ReadonlySet<number> = new Set([400, 413, 422]);
 const HELD: PreflightReason = { code: 'held', owner: 'kevin', message: 'on hold in Bullpen' };
 
@@ -96,6 +98,11 @@ function basisOf(ticket: SweptTicket, held: boolean): string {
   return createHash('sha256').update(JSON.stringify([ticket.title, ticket.description, ticket.acceptance, links, held])).digest('hex');
 }
 
+export function unsentPreflightTimes(db: DatabaseSync): string[] {
+  const since = failingSince(db, RETRY_KEY);
+  return since === undefined ? [] : [since];
+}
+
 export function connectPreflightPosts(deps: PreflightPostDeps): PreflightPosts {
   const { db, poster } = deps;
   let lastError: string | undefined;
@@ -118,17 +125,26 @@ export function connectPreflightPosts(deps: PreflightPostDeps): PreflightPosts {
     return 'settled';
   };
 
-  const postResults = (batch: readonly PendingResult[]) => (): Promise<OutboxAnswer> => attempt(
+  const markBatch = (batch: readonly PendingResult[]): void => {
+    for (const pending of batch) markSent(db, pending.result.task_id, pending.sent);
+  };
+
+  const sendResults = (batch: readonly PendingResult[]): Promise<OutboxAnswer> => attempt(
     () => poster.record({
       checked_at: Date.parse(batch[0]?.checkedAt ?? '') / MS_PER_SECOND,
       ttl_seconds: CAPABILITY_STALE_MS / MS_PER_SECOND,
       next_check_seconds: deps.everySeconds,
       results: batch.map((pending) => pending.result),
     }),
-    () => {
-      for (const pending of batch) markSent(db, pending.result.task_id, pending.sent);
-    },
+    () => markBatch(batch),
   );
+
+  const postResults = (batch: readonly PendingResult[]): OutboxPost => ({
+    key: RETRY_KEY,
+    lost: 'which tickets a run can do right now',
+    send: () => sendResults(batch),
+    giveUp: () => markBatch(batch),
+  });
 
   deps.outbox.add({
     pending: (limit) => batches(unsentResults(db, deps.fingerprint(), deps.now())).map(postResults).slice(0, limit),

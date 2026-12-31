@@ -70,6 +70,11 @@ export function triesSoFar(db: DatabaseSync, key: string): number {
   return row === undefined ? 0 : Number(row['tries']);
 }
 
+export function failingSince(db: DatabaseSync, key: string): string | undefined {
+  const row = db.prepare('SELECT first_failed_at FROM retry_counts WHERE key = ?').get(key);
+  return row === undefined ? undefined : String(row['first_failed_at']);
+}
+
 export function forgetRetry(db: DatabaseSync, key: string): void {
   db.prepare('DELETE FROM retry_counts WHERE key = ?').run(key);
 }

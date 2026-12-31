@@ -418,7 +418,20 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'warn', payload: { stage: 'approve_token', message } });
   });
   const approveAsks = approveToken === undefined ? undefined : createWorkbenchAskClient({ baseUrl: config.workbenchUrl, agent: 'bullpen', fetch: deps.fetch, token: approveToken });
-  const outbox = createWorkbenchOutbox();
+  const late: LateBindings = { telegram: undefined, notifier: undefined, heartbeat: undefined, officePush: undefined, healer: undefined, releaseJob: undefined };
+  const reportOutboxLoss = (message: string): void => {
+    appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'error', payload: { stage: 'workbench_outbox', message } });
+  };
+  const outbox = createWorkbenchOutbox({
+    db,
+    now: () => new Date(),
+    tellLost: async (lost, tries) => {
+      if (late.notifier === undefined) throw new Error('the notifier is not started');
+      await late.notifier.notify({ kind: 'exception', about: { cause: 'workbench outbox gave up' }, text: `Workbench did not take a record from me for days, so I stopped sending it: ${lost}.` });
+      reportOutboxLoss(`gave up after ${tries} tries: ${lost}`);
+    },
+    reportError: reportOutboxLoss,
+  });
   const usageRows = createUsageRowSink({
     db,
     outbox,
@@ -495,7 +508,6 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   const abort = new AbortController();
   const pushWatchAbort = new AbortController();
   const pushWatches = new Set<Promise<void>>();
-  const late: LateBindings = { telegram: undefined, notifier: undefined, heartbeat: undefined, officePush: undefined, healer: undefined, releaseJob: undefined };
   const prototypeKeg = createKegPrototypesClient({
     baseUrl: config.kegUrl,
     agent: KEG_MINTER_AGENT,

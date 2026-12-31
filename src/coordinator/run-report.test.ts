@@ -7,6 +7,7 @@ import { createWorkbenchRunReporter, WorkbenchError } from '../clients/workbench
 import type { AgentRunReport, CreateTicketInput } from '../clients/workbench.js';
 import { openDatabase } from '../store/db.js';
 import { createUsageRowSink, unknownUsage } from '../usage/usage-rows.js';
+import { quietRetries } from '../quiet-retries.js';
 import { createWorkbenchOutbox } from '../workbench-outbox.js';
 import type { WorkbenchOutbox } from '../workbench-outbox.js';
 import { listEvents } from '../store/events.js';
@@ -35,7 +36,7 @@ function workbenchRuns(answers: Array<Error | undefined> = []): { held: Map<stri
   return { held, posts, reporter: (agent) => createWorkbenchRunReporter({ baseUrl: 'https://wb.test', agent, fetch: fetchAs(agent) }) };
 }
 
-function reportsOn(db: DatabaseSync, reporter: RunReportsDeps['reporter'], errors: string[] = [], outbox = createWorkbenchOutbox()): RunReports & Pick<WorkbenchOutbox, 'flush'> {
+function reportsOn(db: DatabaseSync, reporter: RunReportsDeps['reporter'], errors: string[] = [], outbox = createWorkbenchOutbox(quietRetries(db))): RunReports & Pick<WorkbenchOutbox, 'flush'> {
   const reports = createRunReports({ db, outbox, reporter, onError: (message) => { errors.push(message); }, now: () => new Date(STARTED_MS) });
   return { ...reports, flush: () => outbox.flush() };
 }
@@ -92,7 +93,7 @@ test('BULLPEN-222: a clock that runs backwards reports no duration, never a nega
 
 test('BULLPEN-382: a report and a usage row share one outbox: either one sends what an outage held back of the other, once, and neither blocks the other', async () => {
   const db = openDatabase(':memory:');
-  const outbox = createWorkbenchOutbox();
+  const outbox = createWorkbenchOutbox(quietRetries(db));
   const lost = new TypeError('fetch failed');
   const workbench = workbenchRuns([lost]);
   const reports = reportsOn(db, workbench.reporter, [], outbox);
