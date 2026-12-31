@@ -121,14 +121,14 @@ test('PR mode: a Workbench failure when the PR is decided keeps the watch and re
 
 test('denied paths: a diff touching a denied path is not pushed; the ticket is blocked for Kevin naming the paths and the commit is kept locally', async () => {
   const h = deniedHarness({
-    guardedOutcome: { kind: 'denied', commit: CHECKED, base: MAIN_BEFORE, paths: ['README.md', '.github/workflows/ci.yml', 'services/vaultctl/x.hcl'], matches: ['.github/workflows/ci.yml', 'services/vaultctl/x.hcl'] },
+    guardedOutcome: { kind: 'denied', commit: CHECKED, base: MAIN_BEFORE, paths: ['README.md', '.github/workflows/ci.yml', 'services/openbao/x.hcl'], matches: ['.github/workflows/ci.yml', 'services/openbao/x.hcl'] },
   });
   const runId = await dispatchAndWait(h);
   assert.equal(h.guardedInputs.length, 1);
   assert.equal(patches(h).at(-1)?.['status'], 'blocked');
   const blocker = lastBlocker(h);
   assert.equal(blocker['cause'], 'user_input');
-  assert.match(String(blocker['reason']), /\.github\/workflows\/ci\.yml, services\/vaultctl\/x\.hcl/);
+  assert.match(String(blocker['reason']), /\.github\/workflows\/ci\.yml, services\/openbao\/x\.hcl/);
   assert.match(String(blocker['reason']), /did not push it/);
   assert.match(String(blocker['reason']), /bullpen-held\/POUR-7/);
   assert.ok(h.guardedGitCalls.some((c) => c.args.join(' ') === `branch --force bullpen-held/${TICKET_ID} ${CHECKED}`), 'the commit is kept as a local branch');
@@ -156,7 +156,7 @@ test('denied paths: the coordinator gets no GitHub credential and a prompt that 
   assert.ok(!Object.values(env).some((value) => value.includes(SECRETS['github-token'] ?? '-')), 'no GitHub token in the coordinator env');
   const prompt = h.spawns[0]?.args[1] ?? '';
   assert.ok(!prompt.includes('git push'), 'the prompt never tells the coordinator to push');
-  assert.match(prompt, /`services\/vaultctl\/\*\*`, `\.github\/\*\*`, `CLAUDE\.md`/);
+  assert.match(prompt, /`services\/openbao\/\*\*`, `\.github\/\*\*`, `CLAUDE\.md`/);
   assert.match(prompt, /Bullpen, not you, pushes/);
 });
 

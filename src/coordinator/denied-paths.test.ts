@@ -1,9 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { INFRA_DENIED_PATHS } from '../infra-branches.js';
 import { deniedMatches, deniedPatternProblem, deniedPatternRegExp, isDeniedPath } from './denied-paths.js';
 
 const JONAS_CONFIG = [
-  'services/vaultctl/**',
+  'services/openbao/**',
   'scripts/vaultctl-*',
   'services/keg-config/compose.yaml',
   '**/*setup*.sh',
@@ -15,13 +16,13 @@ const JONAS_CONFIG = [
 ];
 
 test('** as a whole segment matches zero or more segments', () => {
-  assert.ok(isDeniedPath('services/vaultctl/config.hcl', ['services/vaultctl/**']));
-  assert.ok(isDeniedPath('services/vaultctl/a/b/c.yaml', ['services/vaultctl/**']));
-  assert.ok(isDeniedPath('services/vaultctl', ['services/vaultctl/**']), 'a file or symlink at the bare directory path is denied too');
+  assert.ok(isDeniedPath('services/openbao/config.hcl', ['services/openbao/**']));
+  assert.ok(isDeniedPath('services/openbao/a/b/c.yaml', ['services/openbao/**']));
+  assert.ok(isDeniedPath('services/openbao', ['services/openbao/**']), 'a file or symlink at the bare directory path is denied too');
   assert.ok(isDeniedPath('.github', ['.github/**']));
-  assert.equal(isDeniedPath('services/vaultctlx', ['services/vaultctl/**']), false);
+  assert.equal(isDeniedPath('services/openbaox', ['services/openbao/**']), false);
   assert.ok(isDeniedPath('x/y/z', ['**']), '`**` alone matches any path');
-  assert.equal(isDeniedPath('services/vaultctl-ui/x', ['services/vaultctl/**']), false);
+  assert.equal(isDeniedPath('services/openbao-ui/x', ['services/openbao/**']), false);
   assert.ok(isDeniedPath('setup.sh', ['**/*setup*.sh']), 'leading ** matches zero segments');
   assert.ok(isDeniedPath('a/b/pre-setup-node.sh', ['**/*setup*.sh']));
   assert.ok(isDeniedPath('a/x/y/b', ['a/**/b']));
@@ -45,8 +46,8 @@ test('single-segment * and ? never cross "/"', () => {
 });
 
 test('a trailing ** matches names with newlines and line separators (no bypass through odd file names)', () => {
-  for (const path of ['services/vaultctl/evil\n.hcl', 'services/vaultctl/\n', '.github/workflows/x\u2028.yml', '.github/x\u2029', '.github/a\rb']) {
-    assert.ok(isDeniedPath(path, ['services/vaultctl/**', '.github/**']), JSON.stringify(path));
+  for (const path of ['services/openbao/evil\n.hcl', 'services/openbao/\n', '.github/workflows/x\u2028.yml', '.github/x\u2029', '.github/a\rb']) {
+    assert.ok(isDeniedPath(path, ['services/openbao/**', '.github/**']), JSON.stringify(path));
   }
   assert.ok(isDeniedPath('scripts/vaultctl-\n', ['scripts/vaultctl-*']));
   assert.ok(isDeniedPath('a/\n/setup.sh', ['**/*setup*.sh']));
@@ -61,11 +62,21 @@ test('regular expression characters in a pattern match literally', () => {
 
 test('jonas-config: denied and allowed paths', () => {
   const denied = [
-    'services/vaultctl/policy.hcl', 'scripts/vaultctl-init', 'services/keg-config/compose.yaml', 'scripts/node-setup.sh',
+    'services/openbao/policy.hcl', 'scripts/vaultctl-init', 'services/keg-config/compose.yaml', 'scripts/node-setup.sh',
     'setup.sh', 'services/keg-config/upgrade-control-plane.sh', '.github/CODEOWNERS', 'CLAUDE.md', 'AGENTS.md', 'services/x/CLAUDE.md',
   ];
   const allowed = ['services/keg-config/other.yaml', 'scripts/keg', 'README.md', 'services/vault/AGENTS.md', 'scripts/setup.py', 'github/x'];
   assert.deepEqual(deniedMatches([...denied, ...allowed], JONAS_CONFIG), denied);
+});
+
+test('BULLPEN-779: the side-branch list covers the access-bearing folders at any depth and leaves their neighbours alone', () => {
+  const denied = [
+    'services/openbao', 'services/openbao/Dockerfile', 'services/openbao/policies/agent-bullpen.hcl', 'services/github-runners/controller/policy.py',
+    'services/agent-launcher/a/b.py', 'services/caddy/sites/x.caddy', 'services/verdaccio/config.yaml', 'services/manifest.yml',
+    'services/keg-config/catalog.json',
+  ];
+  const allowed = ['services/openbao-ui/x', 'services/caddyfile', 'services/app/manifest.yml', 'services/keg-config/README.md', 'docs/x.md'];
+  assert.deepEqual(deniedMatches([...denied, ...allowed], INFRA_DENIED_PATHS), denied);
 });
 
 test('deniedMatches: distinct paths in order; no patterns matches nothing', () => {

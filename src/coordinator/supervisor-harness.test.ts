@@ -1089,7 +1089,7 @@ export function prHarness(options: Partial<FakeOptions> = {}): Harness {
 export const patches = (h: Harness): Record<string, unknown>[] =>
   h.wbCalls.filter((c) => c.method === 'updateTicket').map((c) => c.args[2] as Record<string, unknown>);
 
-export const DENIED = ['services/vaultctl/**', '.github/**', 'CLAUDE.md'];
+export const DENIED = ['services/openbao/**', '.github/**', 'CLAUDE.md'];
 
 export const GUARDED_USER: CoordUser = { uid: 1002, gid: 1002 };
 

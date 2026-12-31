@@ -223,9 +223,8 @@ first, then only Bullpen's GitHub helper, `core.hooksPath=/dev/null`, `core.fsmo
 env through `GIT_CONFIG_*`, with `safe.directory` set to its worktree, so helpers, hooks or fsmonitor another
 coordinator planted in the clone never run with or see that token (side effect: repository git hooks never run for
 coordinators).
-This is defence in depth: GitHub's workflow scope and CODEOWNERS still apply. jonas-config's approved list (INFRA-82):
-`["services/vaultctl/**", "scripts/vaultctl-*", "services/keg-config/compose.yaml", "**/*setup*.sh",
-"services/keg-config/upgrade-control-plane.sh", ".github/**", "CLAUDE.md", "AGENTS.md", "**/CLAUDE.md"]`.
+This is defence in depth: GitHub's workflow scope and CODEOWNERS still apply. jonas-config's list
+(first approved in INFRA-82) is `INFRA_DENIED_PATHS` in `src/infra-branches.ts`.
 
 `kind` is `code` (the default) or `docs` (BULLPEN-58). A `docs` project is a documentation-only repo:
 - its `deploy` must be `{"kind": "none"}`, and `test_command` may be left out (no gate unless the repo has one);
@@ -321,7 +320,9 @@ On:
   (`--force-with-lease`). A branch holding anyone else's commit is left alone; delete or rename it to let Bullpen push
   again. The same applies if Bullpen stopped between a push and its record.
 - It pushes nothing, and keeps the commit locally, when the commits change a path in the list in `src/infra-branches.ts`
-  (vaultctl, `setup/`, `scripts/`, keg-config's code, scripts, Dockerfile, compose file and protected list, among others)
+  (`services/openbao/`, `services/github-runners/`, `services/agent-launcher/`, `services/caddy/`, `services/verdaccio/`,
+  `services/manifest.yml`, `services/keg-config/catalog.json`, `setup/`, `scripts/`, and keg-config's code, scripts,
+  Dockerfile, compose file and protected list, among others)
   or a path with anything but printable ASCII, a dot file or dot directory other than `.gitignore`, `.dockerignore` and
   `.env.example`, or an agent instruction file (names starting `claude`, `agents`, `gemini`, `copilot`, `cursor` and the
   others the docs check knows) at any depth, all matched whatever the letter case, add, change or remove a symlink or submodule, change nothing, or when a workflow in main

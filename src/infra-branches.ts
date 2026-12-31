@@ -6,7 +6,13 @@ const INFRA_TOOL_NAME = 'jonas-config';
 const INFRA_TICKET_PREFIX = 'INFRA';
 
 export const INFRA_DENIED_PATHS: readonly string[] = [
-  'services/vaultctl/**',
+  'services/openbao/**',
+  'services/github-runners/**',
+  'services/agent-launcher/**',
+  'services/caddy/**',
+  'services/verdaccio/**',
+  'services/manifest.yml',
+  'services/keg-config/catalog.json',
   'setup/**',
   'scripts/**',
   'services/keg-config/keg_config/**',

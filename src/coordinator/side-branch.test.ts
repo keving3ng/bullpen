@@ -207,9 +207,9 @@ test('BULLPEN infra path: the ordinary dot files jonas-config uses can still cha
 
 test('BULLPEN infra path: the denied list matches in any case on a side branch', async () => {
   const f = await fixture();
-  await stage(f.work, 'Services/VaultCtl/policy.hcl');
+  await stage(f.work, 'Services/OpenBao/policy.hcl');
   await run(['commit', '--quiet', '-m', 'hostile'], f.work);
-  const outcome = await f.push({ deniedPatterns: ['services/vaultctl/**'] });
+  const outcome = await f.push({ deniedPatterns: ['services/openbao/**'] });
   assert.equal(outcome.kind, 'denied', JSON.stringify(outcome));
 });
 
@@ -318,6 +318,37 @@ test('BULLPEN L2: host scripts, setup and keg-config code are refused on a jonas
   assert.ok(outcome.kind === 'denied', JSON.stringify(outcome));
   assert.deepEqual([...outcome.matches].sort(), [...denied].sort());
 });
+
+const NEWLY_FORBIDDEN = [
+  ['services/openbao/policies/agent-bullpen.hcl', 'services/openbao/policies/svc-bullpen.hcl'], ['services/openbao/Dockerfile'],
+  ['services/github-runners/controller/policy.py'], ['services/agent-launcher/compose.yaml'], ['services/keg-config/catalog.json'],
+  ['services/manifest.yml'], ['services/caddy/Caddyfile'], ['services/verdaccio/config.yaml'],
+];
+
+for (const forbidden of NEWLY_FORBIDDEN) {
+  test(`BULLPEN-779: ${forbidden.join(' and ')} refused alone and mixed with an allowed path, which is pushed on its own`, async () => {
+    const f = await fixture();
+    const seed = await run(['rev-parse', 'HEAD'], f.work);
+    const before = await f.remoteRefs();
+    const push = (): Promise<GuardedPushOutcome> => f.push({ deniedPatterns: INFRA_DENIED_PATHS });
+    for (const path of forbidden) write(f.work, path, 'x\n');
+    for (const extra of [[], ['docs/x.md']]) {
+      for (const path of extra) write(f.work, path, 'x\n');
+      await run(['reset', '--quiet', '--soft', seed], f.work);
+      await commitAll(f.work, 'forbidden');
+      const outcome = await push();
+      assert.ok(outcome.kind === 'denied', JSON.stringify(outcome));
+      assert.deepEqual([[...outcome.matches].sort(), [...outcome.paths].sort()], [[...forbidden].sort(), [...extra, ...forbidden].sort()]);
+    }
+    assert.equal(await f.remoteRefs(), before);
+    assert.equal(f.tokenReads.length, 0);
+    await run(['reset', '--quiet', '--hard', seed], f.work);
+    write(f.work, 'docs/x.md', 'x\n');
+    const commit = await commitAll(f.work, 'docs only');
+    assert.equal((await push()).kind, 'pushed');
+    assert.ok((await f.remoteRefs()).includes(`${SIDE_REF} ${commit}`));
+  });
+}
 
 test('BULLPEN-661: a beckwith commit may not add files that run or instruct', () => {
   const change = (path: string): { path: string; oldMode: string; newMode: string } => ({ path, oldMode: '000000', newMode: '100644' });
