@@ -3529,9 +3529,12 @@ is the base URL); unset, nothing is built or sent.
     `key` is the name lowercased with other characters turned into hyphens; `label` is a title-case form (letters,
     digits, spaces, `.` and `-`). `ready` is the number of Ready tickets in the last heartbeat's stored state (a
     project with a run in progress is not checked by the heartbeat, so it reads 0); `running` is whether a
-    coordinator is running on it; `last_shipped_at` is when its latest run ended `done`.
+    coordinator is running on it; `last_shipped_at` is when its newest shipped change
+    (the ticket history behind the world feed) finished.
   - A coordinator on a project that is not allowlisted has `project: null`.
-  - `totals` (last 24 h, capped at 9999): runs that ended `done`, runs started, tickets triaged by Tess.
+  - `totals` (last 24 h, capped at 9999): shipped changes (one per ticket, from any agent, in the 24 h before the
+    history was last read; it refreshes hourly), runs started, tickets triaged by Tess. Nothing is sent until
+    the history has been read once.
 - **Validation**: the body is checked locally against the same strict rules the site applies (unknown keys,
   duplicate ids and keys, `agents[].project` must be null or a listed key, every length and range). An invalid
   body is never sent; it logs an `error` event `{stage: "office_snapshot", step: "validate", problems: <count>}`.

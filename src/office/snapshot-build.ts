@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { ProjectConfig } from '../config.js';
 import type { RunSummary } from '../coordinator/supervisor.js';
+import type { HistoryFeed } from '../history/feed.js';
 import { findBuiltinJob, TRIAGE_JOB_NAME } from '../store/jobs.js';
 import { lastShippedAt, readyCountsByProject, totalsSince, triageLastRunAt, triagePausedAt } from './snapshot-stats.js';
 import {
@@ -16,6 +17,7 @@ export interface SnapshotBuildDeps {
   activeRuns: () => RunSummary[];
   leonBusy: () => boolean;
   triageBusy: () => boolean;
+  history: HistoryFeed;
 }
 
 const TRIAGE_KIND = 'triage';
@@ -45,6 +47,7 @@ interface PublicProject {
   name: string;
   key: string;
   label: string;
+  workbenchProject: string;
 }
 
 function publicProjectsOf(deps: SnapshotBuildDeps): PublicProject[] {
@@ -56,7 +59,7 @@ function publicProjectsOf(deps: SnapshotBuildDeps): PublicProject[] {
     const label = projectLabelOf(project.name);
     if (key === undefined || label === undefined) continue;
     if (chosen.some((entry) => entry.key === key)) continue;
-    chosen.push({ name: project.name, key, label });
+    chosen.push({ name: project.name, key, label, workbenchProject: project.workbenchProject });
   }
   return chosen.slice(0, MAX_PROJECTS);
 }
@@ -68,7 +71,7 @@ function buildProjects(deps: SnapshotBuildDeps, listed: PublicProject[], running
     label: project.label,
     ready: ready.get(project.name) ?? 0,
     running: running.some((run) => run.project === project.name),
-    last_shipped_at: toIsoOrNull(lastShippedAt(deps.db, project.name)),
+    last_shipped_at: toIsoOrNull(lastShippedAt(deps.history, project.workbenchProject)),
   }));
 }
 
@@ -112,6 +115,6 @@ export function buildOfficeSnapshot(deps: SnapshotBuildDeps): OfficeSnapshot {
     generated_at: generatedAt,
     agents: [leonAgent(deps, generatedAt), tessAgent(deps, generatedAt), ...coordinatorAgents(running, keyByProject, generatedAt)],
     projects: buildProjects(deps, listed, running),
-    totals: totalsSince(deps.db, now),
+    totals: totalsSince(deps.db, now, deps.history),
   };
 }

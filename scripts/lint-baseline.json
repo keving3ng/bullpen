@@ -294,8 +294,7 @@
       "src/office/snapshot-push.ts": {
         "putSnapshot": 1,
         "logFailure": 1,
-        "readSecret": 1,
-        "buildSnapshot": 1
+        "readSecret": 1
       },
       "src/office/world-details-push.ts": {
         "readSecret": 1,

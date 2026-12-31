@@ -25,7 +25,7 @@ export interface SnapshotPushDeps {
   fetch: typeof fetch;
   getSecret: (name: typeof CMS_SECRET_NAME) => Promise<string>;
   now: () => Date;
-  snapshot: () => OfficeSnapshot;
+  snapshot: () => OfficeSnapshot | undefined | Promise<OfficeSnapshot | undefined>;
   sleep?: (ms: number) => Promise<void>;
 }
 
@@ -102,12 +102,12 @@ export function createSnapshotPusher(deps: SnapshotPushDeps): SnapshotPusher {
     }
   }
 
-  function buildSnapshot(): OfficeSnapshot | undefined {
+  async function buildSnapshot(): Promise<OfficeSnapshot | 'skipped' | 'failed'> {
     try {
-      return deps.snapshot();
+      return (await deps.snapshot()) ?? 'skipped';
     } catch {
       logFailure({ step: 'build' });
-      return undefined;
+      return 'failed';
     }
   }
 
@@ -128,8 +128,8 @@ export function createSnapshotPusher(deps: SnapshotPushDeps): SnapshotPusher {
   }
 
   async function attempt(): Promise<AttemptResult> {
-    const snapshot = buildSnapshot();
-    if (snapshot === undefined) return 'failed';
+    const snapshot = await buildSnapshot();
+    if (typeof snapshot === 'string') return snapshot;
     const body = checkedBody(snapshot);
     if (body === undefined) return 'failed';
     const key = dedupeKeyOf(snapshot);

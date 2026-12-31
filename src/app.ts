@@ -943,6 +943,13 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     stopping: abort.signal,
   });
   const triageActivity = new ActivityFlag();
+  const history = new HistorySource({
+    db,
+    workbench: createWorkbenchHistoryReader({ baseUrl: config.workbenchUrl, agent: LEON_AGENT, fetch: deps.fetch, token: workbenchToken }),
+    timeZone: config.tz,
+    now,
+    onError: (error) => logWebError(db, redactor, 'history', error),
+  });
   const snapshotPush = config.blogPublishUrl === undefined ? undefined : createSnapshotPusher({
     db,
     redactor,
@@ -950,22 +957,19 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     fetch: deps.fetch,
     getSecret,
     now,
-    snapshot: () => buildOfficeSnapshot({
-      db,
-      projects: config.projects,
-      publicProjects: config.publicProjects,
-      now,
-      activeRuns: () => supervisor.activeRuns(),
-      leonBusy: () => turn.isOpen(),
-      triageBusy: () => triageActivity.isActive(),
-    }),
-  });
-  const history = new HistorySource({
-    db,
-    workbench: createWorkbenchHistoryReader({ baseUrl: config.workbenchUrl, agent: LEON_AGENT, fetch: deps.fetch, token: workbenchToken }),
-    timeZone: config.tz,
-    now,
-    onError: (error) => logWebError(db, redactor, 'history', error),
+    snapshot: async () => {
+      const feed = await history.current();
+      return feed === undefined ? undefined : buildOfficeSnapshot({
+        db,
+        projects: config.projects,
+        publicProjects: config.publicProjects,
+        now,
+        activeRuns: () => supervisor.activeRuns(),
+        leonBusy: () => turn.isOpen(),
+        triageBusy: () => triageActivity.isActive(),
+        history: feed,
+      });
+    },
   });
   const worldPush = config.blogPublishUrl === undefined ? undefined : createWorldFeedPusher({
     db, redactor, baseUrl: config.blogPublishUrl, fetch: deps.fetch, getSecret, now, projects: config.projects, publicProjects: config.publicProjects,

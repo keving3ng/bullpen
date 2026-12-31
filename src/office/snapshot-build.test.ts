@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import type { DatabaseSync } from 'node:sqlite';
 import type { ProjectConfig } from '../config.js';
 import type { RunSummary } from '../coordinator/supervisor.js';
+import type { HistoryFeed } from '../history/feed.js';
+import { flowOf } from '../history/flow.js';
 import { appendEvent } from '../store/events.js';
 import { openDatabase } from '../store/db.js';
 import { findBuiltinJob, seedBuiltinJobs, setJobActive, TRIAGE_JOB_NAME } from '../store/jobs.js';
@@ -41,8 +43,16 @@ function setup(publicProjects: string[] = ['overpour', 'kgeng.dev']): Setup {
     activeRuns: () => state.running,
     leonBusy: () => state.leonBusy,
     triageBusy: () => state.triageBusy,
+    history: historyOf([]),
   };
   return { db, redactor: new Redactor(), deps, state };
+}
+
+function historyOf(changes: [string, string][], generatedAt: string = NOW.toISOString()): HistoryFeed {
+  const shipped = changes.map(([projectId, shippedAt]) => ({
+    ticket: SECRET_TICKET_TEXT, project: projectId, shipped_at: shippedAt, idea_to_live_hours: 1, waiting_on_kevin_hours: 0, reworked: false, claude_cost_usd: 1,
+  }));
+  return { generated_at: generatedAt, time_zone: 'UTC', days: [{ day: '2026-12-03', changes: shipped }], weeks: [], flow: flowOf([], new Set(), NOW) };
 }
 
 function insertRun(db: DatabaseSync, id: string, projectName: string, startedAt: string, endedAt: string | null, outcome: string | null): void {
@@ -87,7 +97,8 @@ test('allowlisted projects are listed; a coordinator on an unlisted project gets
   const s = setup(['overpour', 'not-configured']);
   s.state.running = [run('r1', 'overpour', '2026-12-03T10:00:00.000Z'), run('r2', 'private-thing', '2026-12-03T11:00:00.000Z')];
   storeReady(s.db, ['overpour', 'overpour', 'private-thing']);
-  insertRun(s.db, 'old', 'overpour', '2026-12-01T00:00:00Z', '2026-12-01T01:00:00.000Z', 'done');
+  s.deps.history = historyOf([['overpour', '2026-12-01T01:00:00.000Z'], ['overpour', '2026-11-30T01:00:00.000Z']]);
+  insertRun(s.db, 'later-run', 'overpour', '2026-12-02T00:00:00Z', '2026-12-02T01:00:00.000Z', 'done');
   const snapshot = buildOfficeSnapshot(s.deps);
   assert.deepEqual(snapshot.projects, [{ key: 'overpour', label: 'Overpour', ready: 2, running: true, last_shipped_at: '2026-12-01T01:00:00.000Z' }]);
   assert.deepEqual(snapshot.agents.filter((agent) => agent.role === 'coordinator').map((agent) => [agent.id, agent.project, agent.state, agent.since]), [
@@ -138,9 +149,16 @@ test('totals count the last 24 hours only, and never include text', () => {
   insertRun(s.db, 'a', 'private-thing', '2026-12-03T01:00:00.000Z', '2026-12-03T02:00:00.000Z', 'done');
   insertRun(s.db, 'b', 'overpour', '2026-12-03T03:00:00.000Z', '2026-12-03T04:00:00.000Z', 'blocked');
   insertRun(s.db, 'c', 'overpour', '2026-11-30T03:00:00.000Z', '2026-11-30T04:00:00.000Z', 'done');
+  s.deps.history = historyOf([['private-thing', '2026-12-03T02:00:00.000Z'], ['overpour', '2026-12-02T13:00:00.000Z'], ['overpour', '2026-12-02T11:00:00.000Z']]);
   appendEvent(s.db, s.redactor, { actor: 'triage', kind: 'triage', ticket: 'SECRET-9', payload: { question: SECRET_TICKET_TEXT } });
   const snapshot = buildOfficeSnapshot(s.deps);
-  assert.deepEqual(snapshot.totals, { shipped_24h: 1, runs_24h: 2, triaged_24h: 1 });
+  assert.deepEqual(snapshot.totals, { shipped_24h: 2, runs_24h: 2, triaged_24h: 1 });
+});
+
+test('BULLPEN-842: a history that has not refreshed keeps its count instead of draining to zero', () => {
+  const s = setup();
+  s.deps.history = historyOf([['overpour', '2026-12-01T09:00:00.000Z']], '2026-12-01T10:00:00.000Z');
+  assert.equal(buildOfficeSnapshot(s.deps).totals.shipped_24h, 1);
 });
 
 test('the serialised snapshot carries no ticket text, ids, hosts or private project names', () => {

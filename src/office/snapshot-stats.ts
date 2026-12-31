@@ -1,11 +1,12 @@
 import type { DatabaseSync } from 'node:sqlite';
+import type { HistoryFeed } from '../history/feed.js';
+import type { ShippedChange } from '../history/shipped.js';
 import { MAX_READY, MAX_TOTAL } from './snapshot-schema.js';
 import type { SnapshotTotals } from './snapshot-schema.js';
 import { isRecord } from '../errors.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const HEARTBEAT_STATE_ID = 1;
-const SHIPPED_OUTCOME = 'done';
 const TRIAGE_OFF_COMMAND = 'triage_off';
 
 function countOf(db: DatabaseSync, sql: string, ...params: string[]): number {
@@ -17,19 +18,26 @@ function cutoffIso(now: Date): string {
   return new Date(now.getTime() - DAY_MS).toISOString();
 }
 
-export function totalsSince(db: DatabaseSync, now: Date): SnapshotTotals {
+export function totalsSince(db: DatabaseSync, now: Date, history: HistoryFeed): SnapshotTotals {
   const since = cutoffIso(now);
+  const shippedSince = cutoffIso(new Date(history.generated_at));
   return {
-    shipped_24h: countOf(db, 'SELECT COUNT(*) AS n FROM runs WHERE outcome = ? AND ended_at >= ?', SHIPPED_OUTCOME, since),
+    shipped_24h: Math.min(changesOf(history).filter((change) => change.shipped_at >= shippedSince).length, MAX_TOTAL),
     runs_24h: countOf(db, 'SELECT COUNT(*) AS n FROM runs WHERE started_at >= ?', since),
     triaged_24h: countOf(db, "SELECT COUNT(*) AS n FROM events WHERE kind = 'triage' AND ts >= ?", since),
   };
 }
 
-export function lastShippedAt(db: DatabaseSync, project: string): string | undefined {
-  const row = db.prepare('SELECT MAX(ended_at) AS at FROM runs WHERE project = ? AND outcome = ?').get(project, SHIPPED_OUTCOME);
-  const at = row?.['at'];
-  return typeof at === 'string' ? at : undefined;
+function changesOf(history: HistoryFeed): ShippedChange[] {
+  return history.days.flatMap((day) => day.changes);
+}
+
+export function lastShippedAt(history: HistoryFeed, workbenchProject: string): string | undefined {
+  return changesOf(history)
+    .filter((change) => change.project === workbenchProject)
+    .map((change) => change.shipped_at)
+    .sort()
+    .at(-1);
 }
 
 function readyProjectsOf(snapshot: unknown): string[] {
