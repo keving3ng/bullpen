@@ -1380,7 +1380,7 @@ stop limits still apply. The public event feed shows each run's `chatgpt` event,
   During a run, a failed reading is logged as an `unread` event and tried again at the next check; the run stops after 3
   failures in a row. The off switch, pausing and the one-hour limit still work while the meter is unreadable.
 - **Retries:** a finished ticket is never rerun. A ticket is retired after 3 stopped runs; stops caused by switching off,
-  pausing or a shutdown do not count.
+  pausing or a shutdown do not count. The third counted stop adds one comment to the ticket saying so, with the reason.
 - **Protection:** the same as Claude coordinators. Codex runs as `codexer` (1006) with full access inside that user, so
   its commands can read its own ChatGPT sign-in and use the network. Git runs as `codexgit` (1007), which the model
   cannot write to. Before every run Bullpen checks that `codexer` cannot read the database, the OpenBao secret file,

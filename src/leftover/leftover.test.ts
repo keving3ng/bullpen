@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
+import { commentParts } from '../clients/comment-parts.js';
 import { WorkbenchError, type WorkbenchClient, type WorkbenchTicket } from '../clients/workbench.js';
 import { parseReading } from './meter.js';
 import { advisedRun } from './advisor.js';
@@ -367,6 +368,36 @@ test('BULLPEN-531: a refused claim is skipped, and finished or twice-stopped tic
   const fresh = fakeQueue([ticket('X-3')]);
   await (await nextClaim(fresh.deps, new Set()))?.handBack({ kind: 'nothing' });
   assert.equal(await nextClaim(fresh.deps, new Set()), undefined, 'finished');
+});
+
+test('BULLPEN-819: only the third counted stop says on the ticket that ChatGPT will not try again, and why', async () => {
+  const { deps, calls } = fakeQueue([ticket('X-1')]);
+  const stops: [string, boolean, number][] = [
+    ['switched off', true, 0], ['limit one', false, 0], ['limit two', false, 0],
+    ['paused', true, 0], ['shutdown', true, 0], [`limit three ${'x'.repeat(2000)}`, false, 1],
+  ];
+  for (const [why, spared, expected] of stops) {
+    const claim = await nextClaim(deps, new Set());
+    assert.ok(claim, why);
+    await claim.handBack({ kind: 'stopped', why, spared });
+    assert.equal(calls.filter(([name]) => name === 'comment').length, expected, why);
+  }
+  assert.equal(await nextClaim(deps, new Set()), undefined);
+  const [comment] = calls.filter(([name]) => name === 'comment');
+  assert.equal(comment?.[1], 'X-1');
+  assert.match(String(comment?.[2]), /will not try this ticket again: 3 of its runs stopped.*limit three/);
+  assert.equal(commentParts(String(comment?.[2])).length, 1, 'a long reason still makes one comment');
+  assert.equal(calls.filter(([name]) => name === 'release').length, stops.length);
+});
+
+test('BULLPEN-819: a refused last comment still releases the ticket and is reported', async () => {
+  const { deps, calls } = fakeQueue([ticket('X-1')]);
+  deps.workbench.comment = async () => Promise.reject(new Error('comment refused'));
+  for (const why of ['one', 'two']) await (await nextClaim(deps, new Set()))?.handBack({ kind: 'stopped', why });
+  const last = await nextClaim(deps, new Set());
+  assert.ok(last);
+  await assert.rejects(last.handBack({ kind: 'stopped', why: 'three' }), /comment refused/);
+  assert.equal(calls.filter(([name]) => name === 'release').length, 3);
 });
 
 test('BULLPEN-531: a branch is handed to tests and review, never merged or completed', async () => {

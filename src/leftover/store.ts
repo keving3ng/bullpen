@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 
-const ATTEMPT_LIMIT = 3;
+export const ATTEMPT_LIMIT = 3;
 
 export interface Attempts {
   spent(ticketId: string): boolean;

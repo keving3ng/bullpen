@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { NEXT_AGENT_NOTE } from '../clients/comment-parts.js';
 import { WorkbenchError, type WorkbenchClient, type WorkbenchTicket } from '../clients/workbench.js';
-import type { Attempts } from './store.js';
+import { ATTEMPT_LIMIT, type Attempts } from './store.js';
 import { refuseHeldTicket } from '../holds.js';
 import { ruleAllowsClaim } from '../scheduler/self-start-rule.js';
 import { isTrustedCreatorStart } from '../trusted-start.js';
@@ -13,6 +14,7 @@ export const NOW_LABEL = 'chatgpt-now';
 const LEASE_SECONDS = 7200;
 const RECHECK_SECONDS = 86_400;
 const NOTE_LIMIT = 8000;
+const WHY_LIMIT = 250;
 const CONFLICT = 409;
 
 export interface QueueDeps {
@@ -41,12 +43,24 @@ function promptFor(ticket: WorkbenchTicket, writes: boolean): string {
   return [task, '', `# ${ticket.id}: ${ticket.title}`, ticket.description, '', '## Acceptance', ticket.acceptance].join('\n');
 }
 
+async function handBackStopped(deps: QueueDeps, ticketId: string, token: string, why: string): Promise<void> {
+  try {
+    if (deps.attempts.spent(ticketId)) await deps.workbench.comment(ticketId, retiredNote(why), NEXT_AGENT_NOTE);
+  } finally {
+    await deps.workbench.release(ticketId, token, `ChatGPT leftover job stopped, nothing handed over: ${why}`);
+  }
+}
+
+function retiredNote(why: string): string {
+  return `The ChatGPT leftover job will not try this ticket again: ${ATTEMPT_LIMIT} of its runs stopped before finishing. The last one stopped because: ${why.slice(0, WHY_LIMIT)}`;
+}
+
 async function handBack(deps: QueueDeps, ticketId: string, token: string, outcome: Outcome): Promise<void> {
   const { workbench } = deps;
   if (outcome.kind !== 'stopped') deps.attempts.finish(ticketId);
   else if (outcome.spared === true) deps.attempts.forgive(ticketId);
   if (outcome.kind === 'stopped') {
-    await workbench.release(ticketId, token, `ChatGPT leftover job stopped, nothing handed over: ${outcome.why}`);
+    await handBackStopped(deps, ticketId, token, outcome.why);
     return;
   }
   if (outcome.kind === 'note') await workbench.comment(ticketId, `ChatGPT leftover job note, unreviewed:\n\n${outcome.text.slice(0, NOTE_LIMIT)}`, { type: 'note', to: 'the reviewer' });
