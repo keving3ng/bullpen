@@ -67,6 +67,7 @@ test('BULLPEN-266: a valid ticket is not flagged', () => {
     ['a path outside the repository layout', { description: 'See docs/plan.md and https://example.test/src/other.ts.' }, {}],
     ['one checkable line beside a vague one', { acceptance: 'Looks good. The page shows elapsed seconds.' }, {}],
     ['a loosely similar title', {}, { openTickets: [{ id: 'POUR-8', title: 'Show the grinder on the brew page' }] }],
+    ['BULLPEN-857: an unrelated recent commit', {}, { recentCommits: [{ sha: 'def5678', subject: 'POUR-2: rotate the backup keys every month' }] }],
     ['a similar child ticket', {}, { openTickets: [{ id: 'POUR-8', title: 'Show the pour timer on the brew page', parentId: 'POUR-7' }] }],
   ];
   for (const [name, fields, given] of cases) assert.deepEqual(found(ticket(fields), facts(given)), [], name);

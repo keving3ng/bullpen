@@ -145,3 +145,16 @@ test('BULLPEN-700: a refused batch does not hold back a later one, and an out-of
   h.state.at += CAPABILITY_STALE_MS + 1;
   assert.deepEqual(await h.flush(), []);
 });
+
+test('BULLPEN-857: with 501 tickets and the first batch refused, the second batch is still sent', async () => {
+  const ids = Array.from({ length: 501 }, (_, index) => `POUR-${1_000 + index}`);
+  const h = bullpen(...ids.map((id) => task(id)));
+  h.state.refuses = 'POUR-1000';
+  const sent = [...await h.sweep(), ...await h.flush()];
+  assert.match(h.errors.join('\n'), /preflight not posted/);
+  assert.deepEqual(sent.map(([path, body]) => [path, (body['results'] as { task_id: string }[]).map((result) => result.task_id)]), [[RECORD, ['POUR-1500']]]);
+  h.state.refuses = '';
+  const [retried, ...rest] = await h.flush();
+  assert.deepEqual((retried?.[1]['results'] as { task_id: string }[]).map((result) => result.task_id), ids.slice(0, 500), 'the refused batch is kept and sent again');
+  assert.deepEqual(rest, []);
+});

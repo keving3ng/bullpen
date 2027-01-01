@@ -101,9 +101,9 @@ test('BULLPEN-203: ticket text in the evidence is redacted when stored and left 
   assert.equal(JSON.stringify(listCapabilities(db, { ...read(), withEvidence: false })).includes('Write a script'), false);
 });
 
-function endRun(db: ReturnType<typeof openDatabase>, id: string, ticketId: string, outcome: string, reason: string | null): void {
+function endRun(db: ReturnType<typeof openDatabase>, id: string, ticketId: string, outcome: string, reason: string | null, started = NOW): void {
   db.prepare("INSERT INTO runs (id, project, ticket, directive, status, started_at, ended_at, outcome, reason) VALUES (?, 'tv-notes', ?, 0, 'ended', ?, ?, ?, ?)")
-    .run(id, ticketId, NOW.toISOString(), new Date(LATER.getTime() + 60_000).toISOString(), outcome, reason);
+    .run(id, ticketId, started.toISOString(), new Date(started.getTime() + 120_000).toISOString(), outcome, reason);
 }
 
 test('BULLPEN-203: the weekly review counts capability blocks, the ones the check missed, flagged tickets that finished, unknowns and coverage', () => {
@@ -119,4 +119,19 @@ test('BULLPEN-203: the weekly review counts capability blocks, the ones the chec
   assert.deepEqual(report, { open: 4, supported: 2, unavailable: 1, unknown: 1, coverage: 1, blockedOnCapability: 2, missed: ['TV-20'], incorrectBlocks: ['TV-16'] });
   assert.equal(weeklyCapabilityLine(report), 'Capability check: 4 open tickets (2 a run can do, 1 it cannot, 1 unknown; 100% checked in the last two hours); 2 runs blocked this week on something a run cannot do (1 the check missed: TV-20); 1 flagged ticket finished anyway (TV-16).');
   assert.equal(weeklyCapabilityLine(weeklyCapabilityReport(openDatabase(':memory:'), 'x', LATER)), undefined, 'nothing assessed: no line');
+});
+
+test('BULLPEN-857: the weekly review lowers its coverage for a stale verdict and leaves out runs that ended before this week', () => {
+  const { db, sweep } = setup();
+  const daysAgo = (days: number): Date => new Date(NOW.getTime() - days * 24 * 60 * 60_000);
+  sweep([{ projectId: 'tv', open: [DOCS] }, { projectId: 'site', open: [SITE] }], daysAgo(10));
+  sweep([{ projectId: 'tv', open: [DOCS] }]);
+  const needsMac = "this needs Kevin's Mac, where the skill lives";
+  endRun(db, 'old-block', 'TV-20', 'blocked', needsMac, daysAgo(8));
+  endRun(db, 'old-done', 'SITE-4', 'done', null, daysAgo(8));
+  const report = { open: 2, supported: 1, unavailable: 0, unknown: 1, coverage: 0.5, blockedOnCapability: 0, missed: [], incorrectBlocks: [] };
+  assert.deepEqual(weeklyCapabilityReport(db, capabilityFingerprint(CONFIG), NOW), report);
+  endRun(db, 'new-block', 'TV-20', 'blocked', needsMac, daysAgo(6));
+  endRun(db, 'new-done', 'SITE-4', 'done', null, daysAgo(6));
+  assert.deepEqual(weeklyCapabilityReport(db, capabilityFingerprint(CONFIG), NOW), { ...report, blockedOnCapability: 1, missed: ['TV-20'], incorrectBlocks: ['SITE-4'] });
 });

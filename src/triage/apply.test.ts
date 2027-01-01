@@ -178,6 +178,44 @@ test('model text written to Workbench is redacted', () => {
   assert.equal(triagePatch(task(), READY, redact)['acceptance'], `${TRIAGE_ACCEPTANCE_MARKER}\n[redacted] a CSV`);
 });
 
+const SECRET = 'sk-question-secret';
+const LEAKY_POINT = { question: `Use ${SECRET}?`, option: `Keep ${SECRET}`, reason: `It is ${SECRET}.` };
+const LEAKY: TriageDecision = {
+  action: 'blocked', fields: { acceptance: undefined, workType: undefined, addDependsOn: [] }, question: LEAKY_POINT.question,
+  recommended: { option: LEAKY_POINT.option, reason: LEAKY_POINT.reason }, options: [LEAKY_POINT.option, `Drop ${SECRET}`], proceeds: [LEAKY_POINT.option], provenance: false,
+};
+const LEAKY_READY: TriageDecision = { action: 'ready', fields: LEAKY.fields, agentDecision: LEAKY_POINT };
+const redactSecret = (text: string): string => text.replaceAll(SECRET, '[redacted]');
+
+for (const [name, decision, labelsUnreadable, refusal, claimRefused, places] of [
+  ['filed for Kevin', LEAKY, false, undefined, false, ['filed', 'comment']],
+  ['refused by Workbench', LEAKY, false, new WorkbenchError(`no: ${SECRET}`, 409), false, ['patch', 'comment']],
+  ['on a ticket that cannot be claimed', LEAKY, false, undefined, true, ['patch', 'comment']],
+  ['on an outside ticket', { ...LEAKY, provenance: true }, false, undefined, false, ['patch', 'comment']],
+  ['Tess cannot decide', { ...LEAKY, toKevin: false }, false, undefined, false, ['patch', 'comment']],
+  ['Tess cannot decide, with unreadable labels', { ...LEAKY, toKevin: false }, true, undefined, false, ['comment']],
+  ['Tess decided but held back', { ...LEAKY, toKevin: false, heldBack: LEAKY_POINT }, false, undefined, false, ['patch', 'comment']],
+  ['Tess decided', LEAKY_READY, false, undefined, false, ['patch']],
+] as const) {
+  test(`BULLPEN-857: the text of a question ${name} is redacted everywhere it is written`, async (t) => {
+    const warn = t.mock.method(console, 'warn', () => {});
+    const workbench = fakeWorkbench();
+    const questions = fakeQuestions(refusal);
+    if (claimRefused) workbench.claim = async () => { throw new TypeError(`fetch failed: ${SECRET}`); };
+    await applyDecision(workbench, task(labelsUnreadable ? { labelsUnreadable } : {}), decision, redactSecret, questions);
+    const written = { patch: JSON.stringify(workbench.updates), filed: JSON.stringify(questions.filed), comment: JSON.stringify(workbench.comments) };
+    assert.equal(JSON.stringify([written, warn.mock.calls.map((call) => call.arguments)]).includes(SECRET), false);
+    assert.deepEqual(Object.entries(written).filter(([, text]) => text.includes('Use [redacted]?')).map(([place]) => place), places);
+  });
+}
+
+test('BULLPEN-857: a cleaned decision carries no secret in its question, options or recommendation', () => {
+  const point = { option: 'Keep [redacted]', reason: 'It is [redacted].' };
+  assert.deepEqual(cleanDecision(LEAKY, redactSecret), {
+    ...LEAKY, question: 'Use [redacted]?', options: [point.option, 'Drop [redacted]'], proceeds: [point.option], recommended: point,
+  });
+});
+
 test('applyDecision PATCHes under the listed version, then comments exactly once', async () => {
   const workbench = fakeWorkbench();
   const outcome = await applyDecision(workbench, task(), DUPLICATE, IDENTITY);
