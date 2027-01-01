@@ -114,6 +114,12 @@ test('BULLPEN-318: an edge is never added when it would close a cycle, directly 
     ['through a blocked ticket', {
       'P-1': { priority: 1, description: 'src/a.ts', dependsOn: ['P-9'] }, 'P-9': { status: 'blocked', dependsOn: ['P-2'] }, 'P-2': { priority: 2, status: 'in_progress', claimActive: true, description: 'src/a.ts' },
     }],
+    ['BULLPEN-858: the running ticket depends on the ready one', {
+      'P-1': { priority: 1, description: 'src/a.ts' }, 'P-2': { priority: 2, status: 'in_progress', claimActive: true, description: 'src/a.ts', dependsOn: ['P-1'] },
+    }],
+    ['BULLPEN-858: the running ticket depends on the ready one through another', {
+      'P-1': { priority: 1, description: 'src/a.ts' }, 'P-9': { status: 'blocked', dependsOn: ['P-1'] }, 'P-2': { priority: 2, status: 'in_progress', claimActive: true, description: 'src/a.ts', dependsOn: ['P-9'] },
+    }],
   ];
   for (const [name, specs] of cases) {
     const h = harness(specs);
