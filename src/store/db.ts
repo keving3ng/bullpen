@@ -646,7 +646,8 @@ CREATE TABLE IF NOT EXISTS release_now (
   id INTEGER PRIMARY KEY CHECK(id = 1),
   requested_at TEXT NOT NULL,
   ref TEXT NOT NULL,
-  status TEXT
+  status TEXT,
+  urgent TEXT
 );
 CREATE TABLE IF NOT EXISTS inbound_messages (
   chat TEXT NOT NULL,
@@ -847,6 +848,7 @@ const ADDED_COLUMNS: { table: string; column: string; definition: string }[] = [
   { table: 'notices', column: 'message_id', definition: 'INTEGER' },
   { table: 'notices', column: 'settled', definition: 'TEXT' },
   { table: 'runs', column: 'plain_title', definition: 'TEXT' },
+  { table: 'release_now', column: 'urgent', definition: 'TEXT' },
   { table: 'pacer_state', column: 'five_hour_target', definition: 'REAL' },
   { table: 'pacer_state', column: 'five_hour_target_until', definition: 'INTEGER' },
   { table: 'pacer_state', column: 'five_hour_absent_at', definition: 'TEXT' },

@@ -71,8 +71,8 @@ import { filesDigest } from './culprit.js';
 import type { Culprit } from './culprit.js';
 import { testFailureOf, testFailureSummary } from './test-failure.js';
 import type { TestFailure, TestRun } from './test-failure.js';
-import { endReleaseNow, readReleaseNow, setReleaseNowStatus, startReleaseNow } from './now-store.js';
-import type { ReleaseNowRequest } from './now-store.js';
+import { endReleaseNow, readReleaseNow, setReleaseNowStatus, setReleaseNowUrgent, startReleaseNow } from './now-store.js';
+import type { ReleaseNowRequest, UrgentState } from './now-store.js';
 import { NOTHING_TO_CONFIRM_REPLY, UrgentStop } from './urgent-stop.js';
 import type { RunStopper } from './urgent-stop.js';
 import type { ShipRequest } from '../ship-command.js';
@@ -547,7 +547,10 @@ export class ReleaseJob {
   }
 
   resumeRequest(): void {
-    if (readReleaseNow(this.deps.db) !== undefined) this.watchRequest();
+    const request = readReleaseNow(this.deps.db);
+    if (request === undefined) return;
+    if (request.urgent !== undefined) this.urgentStop = this.newUrgentStop(request.urgent);
+    this.watchRequest();
   }
 
   private async confirmsStop(runs: readonly string[]): Promise<boolean> {
@@ -559,13 +562,31 @@ export class ReleaseJob {
 
   private makeUrgent(): void {
     this.event('deploy', { stage: 'release_now_urgent' });
-    this.urgentStop = new UrgentStop({
+    this.urgentStop = this.newUrgentStop();
+    this.urgentStop.save();
+  }
+
+  private newUrgentStop(saved?: UrgentState): UrgentStop {
+    return new UrgentStop({
       supervisor: this.deps.supervisor,
       notify: this.deps.notify,
       log: (kind, payload) => this.event(kind, payload),
       settleMs: this.deps.requestPollMs ?? REQUEST_POLL_MS,
+      save: (state) => setReleaseNowUrgent(this.deps.db, this.redactedUrgent(state)),
       signal: this.abort.signal,
-    });
+    }, saved);
+  }
+
+  private redactedUrgent({ listed, confirmed }: UrgentState): UrgentState {
+    const redacted = (runs: UrgentState['confirmed']): UrgentState['confirmed'] => runs.map((run) => ({
+      ...run, notKnownSafe: run.notKnownSafe.map(({ text, tooLong }) => ({ text: this.deps.redactor.redact(text), tooLong })),
+    }));
+    return { listed: listed === undefined ? undefined : redacted(listed), confirmed: redacted(confirmed) };
+  }
+
+  private clearUrgent(): void {
+    this.urgentStop = undefined;
+    setReleaseNowUrgent(this.deps.db, undefined);
   }
 
   private openRequest(): void {
@@ -946,14 +967,14 @@ export class ReleaseJob {
   }
 
   private startRelease({ head, base, kegRows }: ReadyRelease, auth: ClaudeAuth, beside: boolean): void {
-    if (!beside) this.urgentStop = undefined;
+    if (!beside) this.clearUrgent();
     this.beside = beside;
     this.busy = this.prepareAndRun(head, base, auth, kegRows)
       .catch((error: unknown) => this.event('error', { stage: 'release', message: errorMessage(error) }))
       .finally(() => {
         this.busy = undefined;
         this.beside = false;
-        if (this.urgentStop?.hasListed() === true) this.urgentStop = undefined;
+        if (this.urgentStop?.hasListed() === true) this.clearUrgent();
         this.afterRelease();
       });
     this.endWait();

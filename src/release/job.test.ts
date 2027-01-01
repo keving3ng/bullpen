@@ -1,5 +1,5 @@
 import { test } from 'node:test';
-import { SPRINT_RELEASE_GAP_MS } from './job.js';
+import { BUSY_RETRY_MS, SPRINT_RELEASE_GAP_MS } from './job.js';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -3076,7 +3076,7 @@ test('BULLPEN-600: Bullpen sends its own live or did-not-go-live message only wh
     ['old Keg, health rollback', HEALTH_ROLLBACK, 1],
     ['new Keg, health rollback', { ...HEALTH_ROLLBACK, description: null }, 0],
     ['new Keg, replaced during the health watch', { state: 'superseded', release_id: null, watch_result: 'superseded', description: null }, 0],
-    ['new Keg, superseded before the watch, which it does not report', { state: 'superseded', release_id: null, watch_result: null, description: null }, 1],
+    ['BULLPEN-751: new Keg, superseded before the watch is tried again, not announced', { state: 'superseded', release_id: null, watch_result: null, description: null }, 0],
     ['new Keg, rejected, which it does not report', { state: 'rejected', release_id: null, watch_result: null, description: null }, 1],
   ];
   for (const [name, status, sent] of cases) {
@@ -3435,4 +3435,91 @@ test('BULLPEN-741: after a partial update is live and joined into main, the next
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+const RUN_1_ID = `run-${RUN_1}`;
+
+async function restart(h: ReturnType<typeof setup>): Promise<ReleaseJob> {
+  await h.job.stop();
+  const restarted = new ReleaseJob(h.deps);
+  restarted.resumeRequest();
+  return restarted;
+}
+
+test('BULLPEN-749: an urgent request not yet listed still lists the runs after a restart, and the confirm line stops them', async () => {
+  const options: Setup = { activeRuns: [runningAs(RUN_1, 'T-1')], telegramDown: true };
+  const h = setup(options);
+  await h.job.requestNow(URGENT);
+  options.telegramDown = false;
+  const restarted = await restart(h);
+  await restarted.tick();
+  assert.ok(h.sent.join('\n').includes(`/ship confirm ${RUN_1_ID}`), h.sent.join('\n'));
+  await restarted.requestNow(confirming(RUN_1_ID));
+  await restarted.whenIdle();
+  await restarted.stop();
+  assert.deepEqual(stops(h), ['stop T-1']);
+});
+
+test('BULLPEN-749: a run confirmed before a restart is stopped once it can be', async () => {
+  const options: Setup = { activeRuns: [runningAs(RUN_1, 'T-1')] };
+  const h = setup(options);
+  await h.job.requestNow(URGENT);
+  options.finishesFirst = DEPLOYING;
+  await h.job.requestNow(confirming(RUN_1_ID));
+  assert.deepEqual(stops(h), []);
+  options.finishesFirst = {};
+  const restarted = await restart(h);
+  await restarted.tick();
+  await restarted.whenIdle();
+  await restarted.stop();
+  assert.deepEqual(stops(h), ['stop T-1']);
+});
+
+test('BULLPEN-749: after a restart, a list whose runs are all gone is replaced, and nothing unconfirmed is stopped', async () => {
+  const options: Setup = { activeRuns: [runningAs(RUN_1, 'T-1')] };
+  const h = setup(options);
+  await h.job.requestNow(URGENT);
+  options.activeRuns = [runningAs(RUN_2, 'T-2')];
+  const restarted = await restart(h);
+  await restarted.tick();
+  await restarted.stop();
+  assert.ok(h.sent.join('\n').includes(`/ship confirm run-${RUN_2}`), h.sent.join('\n'));
+  assert.deepEqual(stops(h), []);
+});
+
+test('BULLPEN-749: an unreadable saved urgent state confirms nothing, and an ordinary request stays ordinary', async () => {
+  const cases: Array<[string, typeof URGENT | { kind: 'after_runs' }, string | null, number]> = [
+    ['unreadable', URGENT, '{"confirmed":"all"', 2],
+    ['ordinary', { kind: 'after_runs' }, null, 0],
+  ];
+  for (const [name, request, stored, lists] of cases) {
+    const h = setup({ activeRuns: [runningAs(RUN_1, 'T-1')] });
+    await h.job.requestNow(request);
+    if (stored !== null) h.db.prepare('UPDATE release_now SET urgent = ?').run(stored);
+    const restarted = await restart(h);
+    await restarted.tick();
+    await restarted.stop();
+    assert.equal(h.sent.filter((text) => text.includes('/ship confirm')).length, lists, name);
+    assert.deepEqual(stops(h), [], name);
+  }
+});
+
+test('BULLPEN-751: a superseded commit that is not live is submitted again; a rejected or rolled back one is not', async () => {
+  const cases: Array<[string, number]> = [['superseded', 1], ['rejected', 0], ['rolled_back', 0]];
+  for (const [state, submissions] of cases) {
+    const h = setup({ kegRows: [row(state, START.getTime() - HOUR_MS, { commitSha: HEAD })] });
+    await h.beats(2);
+    assert.equal(h.runs.length, submissions, state);
+  }
+});
+
+test('BULLPEN-751: a release superseded while Bullpen follows it is tried again later', async () => {
+  const options: Setup = { status: { state: 'superseded', release_id: null, watch_result: null } };
+  const h = setup(options);
+  await h.beats(2);
+  assert.equal(h.runs.length, 1);
+  options.status = {};
+  h.clock.now = new Date(h.clock.now.getTime() + BUSY_RETRY_MS);
+  await h.beats(2);
+  assert.equal(h.runs.length, 2);
 });

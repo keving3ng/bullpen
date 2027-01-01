@@ -3,6 +3,7 @@ import type { UnsureCommand } from '../coordinator/run-commands.js';
 import type { ReleaseStopCandidate } from '../coordinator/supervisor.js';
 import { errorMessage } from '../errors.js';
 import type { Notice } from '../messaging/notifier.js';
+import type { UrgentState } from './now-store.js';
 import { SHIP_CONFIRM_COMMAND } from '../ship-command.js';
 
 export interface RunStopper {
@@ -16,6 +17,7 @@ export interface UrgentStopDeps {
   notify: ((notice: Notice) => Promise<unknown>) | undefined;
   log: (kind: 'deploy' | 'error', payload: Record<string, unknown>) => void;
   settleMs: number;
+  save: (state: UrgentState) => void;
   signal: AbortSignal;
 }
 
@@ -108,15 +110,32 @@ function stoppedText(runs: readonly ReleaseStopCandidate[]): string[] {
   return [`Bullpen stopped ${ticketsOf(runs)}. Their work is kept, and their tickets are back in the queue.`];
 }
 
+type StoredRun = UrgentState['confirmed'][number];
+
+function storedOf({ runId, ticket, finishesFirst, notKnownSafe }: ReleaseStopCandidate): StoredRun {
+  return { runId, ticket, finishesFirst, notKnownSafe: [...notKnownSafe] };
+}
+
+function candidateOf({ runId, ticket, finishesFirst, notKnownSafe }: StoredRun): ReleaseStopCandidate {
+  return { runId, ticket, finishesFirst, notKnownSafe: [...notKnownSafe] };
+}
+
 export class UrgentStop {
   private listed: readonly ReleaseStopCandidate[] | undefined;
   private readonly confirmed = new Map<string, ReleaseStopCandidate>();
   private readonly toldWaiting = new Set<string>();
 
-  constructor(private readonly deps: UrgentStopDeps) {}
+  private unchecked = false;
+
+  constructor(private readonly deps: UrgentStopDeps, saved?: UrgentState) {
+    if (saved?.listed === undefined) return;
+    this.listed = saved.listed.map(candidateOf);
+    for (const run of saved.confirmed.map(candidateOf)) this.confirmed.set(run.runId, run);
+    this.unchecked = true;
+  }
 
   hasWork(): boolean {
-    if (this.listed === undefined) return true;
+    if (this.listed === undefined || this.unchecked) return true;
     return this.confirmedRuns().some((run) => run.finishesFirst === undefined || !this.toldWaiting.has(run.runId));
   }
 
@@ -125,6 +144,7 @@ export class UrgentStop {
   }
 
   async listOrStopRuns(): Promise<void> {
+    this.forgetEndedRuns();
     if (this.listed === undefined) await this.listRuns();
     else await this.stopConfirmedRuns();
   }
@@ -135,7 +155,23 @@ export class UrgentStop {
     const unknown = ids.filter((id) => !listed.some((run) => confirmIdOf(run) === id));
     if (unknown.length > 0) return `Nothing was stopped: ${unknown.join(', ')} was not in the list. Type /ship now for a new one.`;
     for (const run of listed) if (ids.includes(confirmIdOf(run))) this.confirmed.set(run.runId, run);
+    this.save();
     return undefined;
+  }
+
+  save(): void {
+    this.deps.save({ listed: this.listed?.map(storedOf), confirmed: [...this.confirmed.values()].map(storedOf) });
+  }
+
+  private forgetEndedRuns(): void {
+    if (!this.unchecked) return;
+    this.unchecked = false;
+    const active = this.deps.supervisor.releaseStopCandidates();
+    const stillListed = active.some((run) => this.listed?.some((listed) => listed.runId === run.runId));
+    if (active.length === 0 || stillListed) return;
+    this.listed = undefined;
+    this.confirmed.clear();
+    this.save();
   }
 
   private confirmedRuns(): ReleaseStopCandidate[] {
@@ -146,6 +182,7 @@ export class UrgentStop {
     const runs = this.deps.supervisor.releaseStopCandidates();
     if (!(await this.tellKevin(listText(runs)))) return;
     this.listed = runs.filter((run) => run.finishesFirst === undefined);
+    this.save();
     this.deps.log('deploy', { stage: 'release_runs_listed', runs: this.listed.map((run) => run.runId) });
   }
 
