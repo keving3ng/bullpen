@@ -15,7 +15,7 @@ import { saveReading } from '../usage/chatgpt-meter.js';
 import { isSwitchedOff, sqliteAttempts } from './store.js';
 import { proveIsolation } from './isolation-proof.js';
 import { readMeter } from './meter.js';
-import { nextClaim, type QueueDeps } from './queue.js';
+import { handOverSaved, nextClaim, type QueueDeps } from './queue.js';
 import { tick, type TickDeps } from './tick.js';
 import { asCodex, resetCodexHome, restoreCodexConfig, runAs, stopCodexProcesses, type Box } from './users.js';
 import { work } from './work.js';
@@ -153,6 +153,7 @@ export function createChatgptRunner(deps: ChatgptRunnerDeps): JobRunner {
         await restoreCodexConfig(box);
         return readMeter(box.codex, asCodex(box));
       }),
+      handOverSaved: () => handOverSaved(queue, log),
       nextClaim: (done, early) => nextClaim(queue, done, early),
       work: (job, stop) => work({ box, remoteFor, shutdown: deps.shutdown, started: (pid, running) => guard(deps, pid, running.ticketId) }, job, stop),
       log,

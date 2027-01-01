@@ -3,6 +3,7 @@ import { waitingDeploys } from './coordinator/deploy-retry.js';
 import { listPrWatches } from './coordinator/pr-watch.js';
 import { unsentReportTimes } from './coordinator/run-report.js';
 import { errorMessage } from './errors.js';
+import { unsentChatgptResultTimes } from './leftover/store.js';
 import { unsentNoticeTimes } from './messaging/notifier.js';
 import { namedList } from './messaging/plain-words.js';
 import { unsentOwnerMessageTimes } from './owner-message.js';
@@ -89,7 +90,7 @@ function keptFolders({ leftoverWorkDirs, folderTime }: StuckWorkDeps, _now: Date
 }
 
 function notSentYet({ db }: StuckWorkDeps): StuckItem[] {
-  const times = [unsentNoticeTimes, unsentReportTimes, unsentPreflightTimes, unsentUsageTimes, unsentOwnerMessageTimes].flatMap((read) => read(db));
+  const times = [unsentNoticeTimes, unsentReportTimes, unsentPreflightTimes, unsentUsageTimes, unsentOwnerMessageTimes, unsentChatgptResultTimes].flatMap((read) => read(db));
   return times.map((since) => ({ kind: 'unsent', since }));
 }
 

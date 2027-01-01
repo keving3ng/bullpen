@@ -20,6 +20,12 @@ CREATE TABLE IF NOT EXISTS chatgpt_attempts (
   attempts INTEGER NOT NULL,
   finished INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS chatgpt_results (
+  ticket TEXT PRIMARY KEY,
+  outcome TEXT NOT NULL,
+  noted INTEGER NOT NULL DEFAULT 0,
+  saved_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS chatgpt_reading (
   id INTEGER PRIMARY KEY CHECK(id = 1),
   week_used REAL NOT NULL,

@@ -1,12 +1,14 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { NEXT_AGENT_NOTE } from '../clients/comment-parts.js';
 import { WorkbenchError, type WorkbenchClient, type WorkbenchTicket } from '../clients/workbench.js';
-import { ATTEMPT_LIMIT, type Attempts } from './store.js';
+import { errorMessage } from '../errors.js';
+import { cutCredentialShapes } from '../web/client-json.js';
+import { ATTEMPT_LIMIT, type Attempts, type SavedResult } from './store.js';
 import { refuseHeldTicket } from '../holds.js';
 import { ruleAllowsClaim } from '../scheduler/self-start-rule.js';
 import { isTrustedCreatorStart } from '../trusted-start.js';
 import { hasSecretShape } from './scan.js';
-import type { Claim, Job, Outcome } from './tick.js';
+import type { Claim, Job, Outcome, TickDeps } from './tick.js';
 
 export const WRITE_LABEL = 'chatgpt-ok';
 export const READ_LABEL = 'chatgpt-read';
@@ -56,13 +58,21 @@ function retiredNote(why: string): string {
 }
 
 async function handBack(deps: QueueDeps, ticketId: string, token: string, outcome: Outcome): Promise<void> {
-  const { workbench } = deps;
   if (outcome.kind === 'stopped') {
     if (outcome.spared === true) deps.attempts.forgive(ticketId);
     await handBackStopped(deps, ticketId, token, outcome.why);
     return;
   }
-  if (outcome.kind === 'note') await workbench.comment(ticketId, `ChatGPT leftover job note, unreviewed:\n\n${outcome.text.slice(0, NOTE_LIMIT)}`, { type: 'note', to: 'the reviewer' });
+  deps.attempts.saveResult(ticketId, outcome, deps.now());
+  await deliver(deps, ticketId, token, { outcome, noted: false });
+}
+
+async function deliver(deps: QueueDeps, ticketId: string, token: string, { outcome, noted }: SavedResult): Promise<void> {
+  const { workbench } = deps;
+  if (outcome.kind === 'note' && !noted) {
+    await workbench.comment(ticketId, `ChatGPT leftover job note, unreviewed:\n\n${outcome.text.slice(0, NOTE_LIMIT)}`, { type: 'note', to: 'the reviewer' });
+    deps.attempts.markNoted(ticketId);
+  }
   const action = outcome.kind === 'branch'
     ? `Run the tests and an independent review of origin/${outcome.branch}, then merge or discard it. Nothing is merged.`
     : 'Read the job note on this ticket, or remove its ChatGPT label if nothing came of it.';
@@ -79,9 +89,9 @@ function mayStart(deps: QueueDeps, ticket: WorkbenchTicket, early: boolean): boo
   return eligible(ticket) && ruleAllowsClaim(deps.db, ticket) && refuseHeldTicket(deps.db, ticket.id, deps.now()) === undefined && (!early || ticket.labels.includes(NOW_LABEL));
 }
 
-async function candidates(deps: QueueDeps, done: ReadonlySet<string>, early: boolean): Promise<WorkbenchTicket[]> {
+async function candidates(deps: QueueDeps, early: boolean): Promise<WorkbenchTicket[]> {
   const lists = await Promise.all(deps.projects.map((project) => deps.workbench.listReady(project)));
-  return lists.flat().filter((ticket) => mayStart(deps, ticket, early) && !done.has(ticket.id) && !deps.attempts.spent(ticket.id));
+  return lists.flat().filter((ticket) => mayStart(deps, ticket, early) && jobFor(ticket) !== undefined);
 }
 
 function jobFor(ticket: WorkbenchTicket): Job | undefined {
@@ -104,18 +114,44 @@ async function claimUnlessRefused(deps: QueueDeps, ticketId: string): Promise<Aw
   }
 }
 
-export async function nextClaim(deps: QueueDeps, done: ReadonlySet<string>, early = false): Promise<Claim | undefined> {
-  for (const ticket of await candidates(deps, done, early)) {
-    if (jobFor(ticket) === undefined || (await deps.branchExists(ticket.projectId, branchFor(ticket.id)))) continue;
-    const claimed = await claimUnlessRefused(deps, ticket.id);
-    if (claimed === undefined) continue;
-    const job = jobForClaimed(deps, ticket, claimed.ticket, early);
-    if (job === undefined) {
-      await deps.workbench.release(ticket.id, claimed.claimToken, 'ChatGPT leftover job did not start: the ticket no longer passes the start checks after the claim.');
-      continue;
+async function claimChecked(deps: QueueDeps, ticket: WorkbenchTicket, early: boolean): Promise<{ job: Job; token: string } | undefined> {
+  const claimed = await claimUnlessRefused(deps, ticket.id);
+  if (claimed === undefined) return undefined;
+  const job = jobForClaimed(deps, ticket, claimed.ticket, early);
+  if (job !== undefined) return { job, token: claimed.claimToken };
+  await deps.workbench.release(ticket.id, claimed.claimToken, 'ChatGPT leftover job did not start: the ticket no longer passes the start checks after the claim.');
+  return undefined;
+}
+
+async function handOverOne(deps: QueueDeps, ticket: WorkbenchTicket): Promise<void> {
+  const saved = deps.attempts.savedResult(ticket.id);
+  if (saved === undefined) return;
+  const claimed = await claimChecked(deps, ticket, false);
+  if (claimed !== undefined) await deliver(deps, ticket.id, claimed.token, saved);
+}
+
+export async function handOverSaved(deps: QueueDeps, log: TickDeps['log']): Promise<void> {
+  if (!deps.attempts.hasSavedResults()) return;
+  for (const ticket of await candidates(deps, false)) {
+    try {
+      await handOverOne(deps, ticket);
+    } catch (error) {
+      log({ event: 'failed', ticketId: ticket.id, why: cutCredentialShapes(errorMessage(error)) });
     }
+  }
+}
+
+function needsWork(deps: QueueDeps, ticketId: string): boolean {
+  return !deps.attempts.spent(ticketId) && deps.attempts.savedResult(ticketId) === undefined;
+}
+
+export async function nextClaim(deps: QueueDeps, done: ReadonlySet<string>, early = false): Promise<Claim | undefined> {
+  for (const ticket of await candidates(deps, early)) {
+    if (done.has(ticket.id) || !needsWork(deps, ticket.id) || (await deps.branchExists(ticket.projectId, branchFor(ticket.id)))) continue;
+    const claimed = await claimChecked(deps, ticket, early);
+    if (claimed === undefined) continue;
     deps.attempts.start(ticket.id);
-    return { job, handBack: (outcome) => handBack(deps, ticket.id, claimed.claimToken, outcome) };
+    return { job: claimed.job, handBack: (outcome) => handBack(deps, ticket.id, claimed.token, outcome) };
   }
   return undefined;
 }

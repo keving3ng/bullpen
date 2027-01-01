@@ -24,6 +24,7 @@ export interface TickDeps {
   now(): Date;
   halted(): string | undefined;
   meter(): Promise<Reading>;
+  handOverSaved(): Promise<void>;
   nextClaim(done: ReadonlySet<string>, early: boolean): Promise<Claim | undefined>;
   work(job: Job, stop: () => Promise<string | undefined>): Promise<Outcome>;
   log(event: Record<string, unknown>): void;
@@ -81,6 +82,7 @@ async function runClaim(claim: Claim, before: Reading, deps: TickDeps): Promise<
 
 export async function tick(deps: TickDeps): Promise<string | undefined> {
   const done = new Set<string>();
+  if (deps.halted() === undefined) await deps.handOverSaved();
   for (;;) {
     if (deps.halted() !== undefined) return undefined;
     const read = await readOrWhy(deps);

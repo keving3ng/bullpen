@@ -27,6 +27,7 @@ const TABLES: Readonly<Record<string, Declaration>> = {
   chatgpt_attempts: 'not a wait: a count per ticket',
   chatgpt_off: 'not a wait: a switch',
   chatgpt_reading: 'not a wait: the latest reading',
+  chatgpt_results: 'wait: read by unsentChatgptResultTimes',
   chatgpt_weeks: 'not a wait: history of readings',
   conversations: 'not a wait: the current chat session',
   daily_pace: 'not a wait: the current pace',

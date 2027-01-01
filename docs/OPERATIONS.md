@@ -1405,6 +1405,9 @@ stop limits still apply. The public event feed shows each run's `chatgpt` event,
   failures in a row. The off switch, pausing and the one-hour limit still work while the meter is unreadable.
 - **Retries:** a finished ticket is never rerun. A ticket is retired after 3 stopped runs; stops caused by switching off,
   pausing or a shutdown do not count. The third counted stop adds one comment to the ticket saying so, with the reason.
+  A finished result is saved before it is handed over. If Workbench refuses the note or the release, the work is not
+  repeated: each 30-minute check, whatever the meter says, hands over only what is still missing once the old claim (2
+  hours) has run out and the ticket still passes the start checks. A failed try is a `failed` event.
 - **Protection:** the same as Claude coordinators. Codex runs as `codexer` (1006) with full access inside that user, so
   its commands can read its own ChatGPT sign-in and use the network. Git runs as `codexgit` (1007), which the model
   cannot write to. Before every run Bullpen checks that `codexer` cannot read the database, the OpenBao secret file,

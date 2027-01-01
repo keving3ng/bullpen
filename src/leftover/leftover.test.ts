@@ -9,7 +9,7 @@ import { commentParts } from '../clients/comment-parts.js';
 import { WorkbenchError, type WorkbenchClient, type WorkbenchTicket } from '../clients/workbench.js';
 import { parseReading } from './meter.js';
 import { advisedRun } from './advisor.js';
-import { nextClaim, type QueueDeps } from './queue.js';
+import { handOverSaved, nextClaim, type QueueDeps } from './queue.js';
 import { openDatabase } from '../store/db.js';
 import { upsertHold } from '../store/holds.js';
 import { appendEvent } from '../store/events.js';
@@ -84,6 +84,7 @@ function fakeTick(readings: Reading[], work: TickDeps['work']): { deps: TickDeps
     now: () => new Date('2027-01-02T12:00:00-05:00'),
     halted: () => undefined,
     meter: async () => readings.shift() ?? reading({ weekUsed: 90 }),
+    handOverSaved: async () => undefined,
     nextClaim: async () => {
       const id = waiting.shift();
       return id === undefined ? undefined : claimFor(id, handed);
@@ -492,17 +493,53 @@ test('command memory measurements are public numbers, so the command queue can b
   assert.deepEqual(publicEvent(event as never)?.payload, { runId: 'r1', peakMiB: 900, waitedMs: 1200 });
 });
 
-test('BULLPEN-818: a ticket is recorded as finished only after its note and release went through', async () => {
-  for (const failing of ['comment', 'release'] as const) {
-    const { deps } = fakeQueue([ticket('X-1')]);
-    const working = deps.workbench[failing].bind(deps.workbench);
+test('BULLPEN-818, BULLPEN-862: a hand-over that failed is finished later without repeating the work, the note or the release', async () => {
+  const cases: [string, 'comment' | 'release', Outcome, string[]][] = [
+    ['note refused', 'comment', { kind: 'note', text: 'found it' }, ['comment', 'release']],
+    ['release after the note refused', 'release', { kind: 'note', text: 'found it' }, ['comment', 'release']],
+    ['release after the push refused', 'release', { kind: 'branch', branch: 'chatgpt/x-1' }, ['release']],
+    ['release with nothing to show refused', 'release', { kind: 'nothing' }, ['release']],
+  ];
+  for (const [name, failing, outcome, expected] of cases) {
+    const pushed = outcome.kind === 'branch' ? [outcome.branch] : [];
+    const { deps, calls } = fakeQueue([ticket('X-1')]);
+    const logged: unknown[] = [];
+    const log = (event: Record<string, unknown>): void => void logged.push([event['event'], event['ticketId'], event['why']]);
+    const working = deps.workbench[failing];
     deps.workbench[failing] = async () => Promise.reject(new Error(`${failing} refused`));
     const first = await nextClaim(deps, new Set());
-    await assert.rejects(first?.handBack({ kind: 'note', text: 'found it' }) ?? Promise.resolve(), /refused/, failing);
+    assert.ok(first, name);
+    await assert.rejects(first.handBack(outcome), /refused/, name);
+    const restarted = { ...deps, attempts: sqliteAttempts(deps.db), branchExists: async (_p: string, branch: string) => pushed.includes(branch) };
+    assert.equal(await nextClaim(restarted, new Set()), undefined, `${name}: not worked again`);
+    await handOverSaved(restarted, log);
+    assert.deepEqual(logged, [['failed', 'X-1', `${failing} refused`]], `${name}: a second failure is logged`);
     Object.assign(deps.workbench, { [failing]: working });
-    const again = await nextClaim(deps, new Set());
-    assert.equal(again?.job.ticketId, 'X-1', failing);
-    await again?.handBack({ kind: 'note', text: 'found it' });
-    assert.equal(await nextClaim(deps, new Set()), undefined, failing);
+    await handOverSaved(restarted, log);
+    await handOverSaved(restarted, log);
+    assert.deepEqual(calls.map(([call]) => call), expected, `${name}: each step went through once`);
+    assert.match(JSON.stringify(calls.at(-1)), outcome.kind === 'branch' ? /independent review of origin\/chatgpt\/x-1/ : /"cause":"verification"/, name);
+    assert.equal(await nextClaim(restarted, new Set()), undefined, `${name}: finished`);
+  }
+});
+
+test('BULLPEN-862: a saved result waits while its ticket is held, and is handed over when the hold ends', async () => {
+  const { deps, calls } = fakeQueue([ticket('X-1')]);
+  const until = new Date(FRIDAY_NOON.getTime() + 60_000);
+  deps.attempts.saveResult('X-1', { kind: 'note', text: 'found it' }, FRIDAY_NOON);
+  upsertHold(deps.db, { ticket: 'X-1', reason: 'wait', setBy: 'kevin', setAt: FRIDAY_NOON.toISOString(), untilIso: until.toISOString() });
+  await handOverSaved(deps, () => undefined);
+  assert.equal(calls.length, 0);
+  await handOverSaved({ ...deps, now: () => until }, () => undefined);
+  assert.deepEqual(calls.map(([call]) => call), ['comment', 'release']);
+});
+
+test('BULLPEN-862: saved results are handed over even when the meter is unreadable, but not while switched off', async () => {
+  for (const [stopped, expected] of [[undefined, 1], ['switched off', 0]] as const) {
+    const { deps } = fakeTick([], async () => ({ kind: 'nothing' }));
+    let handOvers = 0;
+    const meter = async (): Promise<Reading> => Promise.reject(new Error('usage meter closed without an answer'));
+    await tick({ ...deps, meter, halted: () => stopped, handOverSaved: async () => void (handOvers += 1) });
+    assert.equal(handOvers, expected, String(stopped));
   }
 });
