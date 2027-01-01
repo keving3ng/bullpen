@@ -55,7 +55,7 @@ export interface HealingBuildDeps {
   awaitingTurn?: (runId: string) => boolean;
   workbench: Pick<WorkbenchClient, 'getTicketState' | 'updateTicket'>;
   memoryUsage: () => Promise<MemoryUsage | undefined>;
-  diskUsage: () => Promise<DiskUsage | undefined>;
+  diskUsage: () => Promise<DiskUsage>;
   loops: WatchedLoop[];
   exit: () => void;
   transcriptsDir: string;

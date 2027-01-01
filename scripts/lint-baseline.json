@@ -219,8 +219,7 @@
         "Healer.safeRecord": 1
       },
       "src/healing/probes.ts": {
-        "cgroupMemoryUsage": 2,
-        "diskUsage": 1,
+        "cgroupMemoryUsage": 1,
         "httpReachable": 2
       },
       "src/health.ts": {

@@ -114,7 +114,7 @@ export function memoryCondition(deps: MemoryConditionDeps): Condition {
     giveUpAdvice: 'Dispatch stays held until memory recovers; check what else holds memory in the container.',
     async detect() {
       const usage = await deps.usage();
-      if (usage === undefined || usage.limitBytes <= 0) return [];
+      if (usage === undefined) return [];
       const pct = percent(usage.usedBytes, usage.limitBytes);
       high = pct >= deps.thresholdPercent || (high && pct >= deps.recoverPercent);
       if (!high) return [];
@@ -250,7 +250,7 @@ export interface DiskUsage {
 }
 
 export interface DiskConditionDeps {
-  usage(): Promise<DiskUsage | undefined>;
+  usage(): Promise<DiskUsage>;
   prune(): Promise<string>;
   thresholdPercent: number;
   recoverPercent: number;
@@ -275,7 +275,6 @@ export function diskCondition(deps: DiskConditionDeps): Condition {
     },
     async detect() {
       const usage = await deps.usage();
-      if (usage === undefined || usage.totalBytes <= 0) return [];
       const pct = percent(usage.usedBytes, usage.totalBytes);
       full = pct >= deps.thresholdPercent || (full && pct >= deps.recoverPercent);
       if (!full) return [];

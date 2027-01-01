@@ -3920,7 +3920,8 @@ hard limits (2 h per run, BULLPEN-70's 45 min per command and memory cap, startu
 - **Dispatch hold.** While memory, disk or an unreachable service holds dispatch, every dispatch (Kevin's, Leon's and
   the heartbeat's) is refused with reason `healing_hold` (a `refused` event naming the condition; repeats are
   counted, not logged, as "Usage pacer" says). The hold lifts by
-  itself when the condition clears.
+  itself when the condition clears. A memory or disk reading that fails is not a clear: the hold stays and an `error`
+  event says "could not check memory" or "could not check disk" (BULLPEN-737).
 
 | Condition (`BULLPEN_HEALING_DISABLE` name) | Detected when | Fixes, in order (attempt limit) | Then |
 |---|---|---|---|

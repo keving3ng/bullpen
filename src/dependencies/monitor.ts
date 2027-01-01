@@ -20,7 +20,7 @@ export interface ProbeSources {
   reachable: (url: string) => Promise<boolean>;
   secretStore: () => Promise<SecretStoreHealth>;
   memoryUsage: () => Promise<MemoryUsage | undefined>;
-  diskUsage: () => Promise<DiskUsage | undefined>;
+  diskUsage: () => Promise<DiskUsage>;
   now: () => number;
 }
 
@@ -46,7 +46,7 @@ export function dependencyProbes(sources: ProbeSources): DependencyProbes {
     },
     'host disk': async () => {
       const usage = await sources.diskUsage();
-      return usage === undefined ? undefined : hostObservation(usage.usedBytes, usage.totalBytes);
+      return hostObservation(usage.usedBytes, usage.totalBytes);
     },
   };
 }

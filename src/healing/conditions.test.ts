@@ -15,6 +15,7 @@ import type { HealingGuard, HealingSupervisor, MemoryUsage } from './conditions.
 import { Healer } from './healer.js';
 import type { Condition } from './healer.js';
 import { blockRepeatedTicket, HEALING_THRESHOLDS } from './build.js';
+import { cgroupMemoryUsage, diskUsage } from './probes.js';
 
 const MINUTE = 60_000;
 const MIB = 1024 * 1024;
@@ -356,6 +357,48 @@ test('disk: nearly full is pruned first; still full holds dispatch and alerts Ke
   assert.equal(prunes, 1);
 });
 
+test('BULLPEN-737: a held memory or disk episode survives a reading that fails, and only a good reading lifts the hold', async () => {
+  const thresholds = { thresholdPercent: 90, recoverPercent: 80, cooldownMs: MINUTE };
+  const unreadable = async (): Promise<string> => { throw new Error('EIO'); };
+  const cases: Array<[string, (w: World, used: () => number | undefined) => Condition]> = [
+    ['memory', (w, used) => memoryCondition({
+      ...thresholds, guard: new FakeGuard(), supervisor: new FakeSupervisor(w), retriedBefore: () => false, sustainChecks: 1,
+      usage: async () => {
+        const usedBytes = used();
+        return usedBytes === undefined ? cgroupMemoryUsage(unreadable) : { usedBytes, limitBytes: 100 };
+      },
+    })],
+    ['disk', (_w, used) => diskCondition({
+      ...thresholds, prune: async () => 'pruned',
+      usage: async () => {
+        const usedBytes = used();
+        return usedBytes === undefined ? diskUsage('/definitely/not/here') : { usedBytes, totalBytes: 100 };
+      },
+    })],
+  ];
+  for (const [id, build] of cases) {
+    const w = world();
+    let used: number | undefined = 99;
+    const healer = healerFor(w, build(w, () => used));
+    await minutes(w, healer, 3);
+    const held = healer.holdReason();
+    assert.match(held ?? '', new RegExp(`^${id}: .* at 99%`), id);
+    used = undefined;
+    await minutes(w, healer, 1);
+    assert.equal(healer.holdReason(), held, `${id}: one failed reading keeps the hold`);
+    assert.equal(actions(w).includes('recovered'), false, `${id}: a failed reading is not a recovery`);
+    const errors = w.events.filter((event) => event.kind === 'error').map((event) => [event.payload['stage'], event.payload['condition'], String(event.payload['message']).split(':')[0]]);
+    assert.deepEqual(errors, [['healing_detect', id, `could not check ${id}`]], id);
+    used = 85;
+    await minutes(w, healer, 1);
+    assert.match(healer.holdReason() ?? '', /at 85%/, `${id}: still above the recovery level after the failed reading`);
+    used = 50;
+    await minutes(w, healer, 1);
+    assert.equal(healer.holdReason(), undefined, `${id}: a good reading with room lifts the hold`);
+    assert.equal(actions(w).at(-1), 'recovered', id);
+  }
+});
+
 test('unreachable: dispatch is held, probes back off, Kevin is alerted once while it stays down and once on recovery', async () => {
   const w = world();
   let workbenchUp = false;
@@ -563,7 +606,7 @@ test('buildHealer: off returns no healer; disabled conditions are left out', asy
   const base = {
     db: openDatabase(':memory:'), record: () => undefined, notify: async () => undefined, supervisor: new FakeSupervisor(world()), guard: new FakeGuard(),
     workbench: { getTicketState: async () => { throw new Error('unused'); }, updateTicket: async () => { throw new Error('unused'); } },
-    memoryUsage: async () => undefined, diskUsage: async () => undefined, loops: [], exit: () => undefined,
+    memoryUsage: async () => undefined, diskUsage: async () => ({ usedBytes: 10, totalBytes: 100 }), loops: [], exit: () => undefined,
     transcriptsDir: '/nonexistent', startedAt: 0, now: () => Date.now(), reachable: async () => true,
   };
   const config = (healing: unknown) => ({ workbenchUrl: 'http://wb.test', kegUrl: 'http://keg.test', healing }) as never;
