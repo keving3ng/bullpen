@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import fs, { mkdtempSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
@@ -135,7 +135,7 @@ test('BULLPEN-562: timing a step never changes its outcome, and old spans are dr
 
 test('BULLPEN-562: processor time covers a command\'s children, also in their own process group', linuxOnly('reads processor time from /proc'), async () => {
   const busy = "const end = Date.now() + 60000; while (Date.now() < end);";
-  const parent = `require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(busy)}], { detached: true, stdio: 'ignore' }); process.stdin.resume().on('end', () => process.exit());`;
+  const parent = `const busy = require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(busy)}], { detached: true, stdio: 'ignore' }); process.stdin.resume().on('end', () => { busy.kill('SIGKILL'); process.exit(); });`;
   const child = spawn(process.execPath, ['-e', parent], { stdio: ['pipe', 'ignore', 'ignore'] });
   const pid = child.pid ?? 0;
   let latest = 0;
@@ -146,10 +146,10 @@ test('BULLPEN-562: processor time covers a command\'s children, also in their ow
   });
   cpu.watch(pid);
   try {
-    while (latest < 400) await new Promise((resolve) => setTimeout(resolve, 20));
+    const deadline = Date.now() + 30000;
+    while (latest < 400 && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 20));
     assert.ok((cpu.spentMs() ?? 0) >= 400, 'the detached busy child is counted');
   } finally {
-    execFileSync('pkill', ['-KILL', '-P', String(pid)]);
     child.stdin.end();
     await once(child, 'exit');
   }
