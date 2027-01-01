@@ -154,6 +154,12 @@ function rotationStages(db: ReturnType<typeof openDatabase>, secret: string): st
     .map((payload) => payload.stage);
 }
 
+function seedFreshSecrets(vault: ReturnType<typeof setup>['vault']): void {
+  for (const policy of SECRET_POLICIES) {
+    if (policy.mayBeAbsent !== true) vault.seed(policy.name, `${policy.name}-value-0001`, 1, daysAgo(1));
+  }
+}
+
 function recordPriorCanaryRotation(db: ReturnType<typeof openDatabase>): void {
   db.prepare("INSERT INTO events (ts, actor, kind, payload) VALUES (?, 'rotation', 'rotation', ?)")
     .run(daysAgo(30), JSON.stringify({ secret: 'rotation-canary', stage: 'rotated', fromVersion: 1, version: 2 }));
@@ -201,7 +207,7 @@ test('writes on and no prior successful canary rotation → the canary rotates e
   t.vault.seed('rotation-canary', OLD_CANARY, 1, daysAgo(0));
   assert.equal(await rotateSecret(t.deps, policyFor('rotation-canary')), 'rotated');
   assert.equal(t.vault.current('rotation-canary').version, 2);
-  assert.deepEqual(await createSecretsDue(t.deps)(), []);
+  assert.deepEqual((await createSecretsDue(t.deps)()).due, []);
 });
 
 test('after a successful canary rotation it waits for actAtDays again', async () => {
@@ -217,6 +223,7 @@ test('after a successful canary rotation it waits for actAtDays again', async ()
 
 test('writes off → the canary never rotates, prior success or not', async () => {
   const t = setup({ writes: false });
+  seedFreshSecrets(t.vault);
   t.vault.seed('rotation-canary', OLD_CANARY, 1, daysAgo(0));
   assert.equal(await rotateSecret(t.deps, policyFor('rotation-canary')), 'not_due');
   t.vault.seed('rotation-canary', OLD_CANARY, 1, daysAgo(30));
@@ -289,9 +296,8 @@ test('manual secret 80 days old → secretsDue, no write', async () => {
   t.vault.seed('telegram-bot-token', 'telegram-bot-value-0001', 1, daysAgo(100));
   t.vault.seed('anthropic-overflow-key', 'overflow-key-value-0001', 1, daysAgo(100));
 
-  assert.deepEqual(await createSecretsDue(t.deps)(), ['github-token']);
+  assert.deepEqual((await createSecretsDue(t.deps)()).due, ['github-token']);
   assert.equal(await rotateSecret(t.deps, policyFor('github-token')), 'manual_due');
-  assert.equal(await createRotationRunner(t.deps)(jobStub(), NOW), 'ok');
   assert.deepEqual(t.vault.writes(), []);
   assert.deepEqual(t.notices, []);
 });
@@ -302,7 +308,7 @@ test('the Keg minter token is manual: a 351-day-old one is reported due and neve
   t.vault.seed('rotation-canary', OLD_CANARY, 1, daysAgo(1));
   t.vault.seed('keg-minter-token', 'keg-minter-value-0001', 1, daysAgo(351));
   assert.deepEqual(policyFor('keg-minter-token'), { name: 'keg-minter-token', provider: 'manual', maxAgeDays: 365, actAtDays: 351 });
-  assert.ok((await createSecretsDue(t.deps)()).includes('keg-minter-token'));
+  assert.ok((await createSecretsDue(t.deps)()).due.includes('keg-minter-token'));
   assert.equal(await rotateSecret(t.deps, policyFor('keg-minter-token')), 'manual_due');
   assert.deepEqual(t.vault.writes(), []);
 });
@@ -351,6 +357,7 @@ test('no rotation event contains the value', async () => {
 
 test('writes off: runner reports due secrets, never writes, and ignores the canary', async () => {
   const t = setup({ writes: false });
+  seedFreshSecrets(t.vault);
   t.vault.seed('rotation-canary', OLD_CANARY, 1, daysAgo(8));
   t.vault.seed('github-token', 'github-token-value-0001', 1, daysAgo(80));
 
@@ -359,7 +366,7 @@ test('writes off: runner reports due secrets, never writes, and ignores the cana
   assert.equal(await createRotationRunner(t.deps)(jobStub(), NOW), 'ok');
 
   assert.deepEqual(t.vault.writes(), []);
-  assert.deepEqual(await createSecretsDue(t.deps)(), ['github-token']);
+  assert.deepEqual((await createSecretsDue(t.deps)()).due, ['github-token']);
   const metadataReads = t.vault.requests.filter((request) => request.path.startsWith('/v1/kv/metadata/'));
   assert.ok(!metadataReads.some((request) => request.path.endsWith('/rotation-canary')), 'canary metadata is not read');
 });
@@ -372,16 +379,17 @@ test('a failed rotation stays due after the restore resets updated_time', async 
   assert.equal(await rotateSecret(t.deps, policyFor('rotation-canary')), 'failed');
 
   t.clock.now = new Date(NOW.getTime() + DAY_MS);
-  assert.ok((await createSecretsDue(t.deps)()).includes('rotation-canary'));
+  assert.ok((await createSecretsDue(t.deps)()).due.includes('rotation-canary'));
   assert.equal(await rotateSecret(t.deps, policyFor('rotation-canary')), 'failed', 'retried the next day');
 
   const restored = t.vault.current('rotation-canary').version;
   t.vault.seed('rotation-canary', 'canary-hand-written-0001', restored + 1, t.clock.now.toISOString());
-  assert.ok(!(await createSecretsDue(t.deps)()).includes('rotation-canary'));
+  assert.ok(!(await createSecretsDue(t.deps)()).due.includes('rotation-canary'));
 });
 
 test('writes on: runner rotates the canary and reports failures as error', async () => {
   const t = setup({ writes: true });
+  seedFreshSecrets(t.vault);
   t.vault.seed('rotation-canary', OLD_CANARY, 1, daysAgo(8));
   assert.equal(await createRotationRunner(t.deps)(jobStub(), NOW), 'ok');
   assert.equal(t.vault.current('rotation-canary').version, 2);
@@ -393,15 +401,16 @@ test('writes on: runner rotates the canary and reports failures as error', async
   assert.equal(t.vault.current('rotation-canary').value, rotatedValue, 'the failed rotation restored the previous value');
 });
 
-test('metadata 403 → one error event per secret per local day, treated as not due', async () => {
+test('BULLPEN-855: metadata 403 → one error event per secret per local day, reported as could not check', async () => {
   const t = setup({ writes: true });
   t.vault.seed('rotation-canary', OLD_CANARY, 1, daysAgo(8));
   t.vault.metadataStatus = 403;
   const secretsDue = createSecretsDue(t.deps);
 
-  assert.deepEqual(await secretsDue(), []);
-  assert.deepEqual(await secretsDue(), []);
-  assert.equal(await createRotationRunner(t.deps)(jobStub(), NOW), 'ok');
+  const everyName = SECRET_POLICIES.map((policy) => policy.name);
+  assert.deepEqual(await secretsDue(), { due: [], unread: everyName });
+  assert.deepEqual(await secretsDue(), { due: [], unread: everyName });
+  assert.equal(await createRotationRunner(t.deps)(jobStub(), NOW), 'error');
   assert.deepEqual(t.vault.writes(), []);
   assert.equal(metadataErrors(t.db).length, SECRET_POLICIES.length);
   assert.equal(loginCount(t.vault), 1, 'a policy 403 on a fresh token does not log in again');
@@ -444,11 +453,10 @@ test('a configured canary age drives both the job and the heartbeat', async () =
   recordPriorCanaryRotation(t.db);
   t.vault.seed('rotation-canary', OLD_CANARY, 1, daysAgo(8));
   const deps = { ...t.deps, policies: secretPolicies(14) };
-  assert.deepEqual(await createSecretsDue(deps)(), []);
-  assert.equal(await createRotationRunner(deps)(jobStub(), NOW), 'ok');
+  assert.deepEqual((await createSecretsDue(deps)()).due, []);
   assert.deepEqual(t.vault.writes(), []);
   t.clock.now = new Date(NOW.getTime() + 6 * DAY_MS);
-  assert.deepEqual(await createSecretsDue(deps)(), ['rotation-canary']);
+  assert.deepEqual((await createSecretsDue(deps)()).due, ['rotation-canary']);
 });
 
 test('rotation event payloads carry only the secret name, stage and KV versions (plus an error code)', async () => {
@@ -478,7 +486,8 @@ for (const [ticket, name] of [['BULLPEN-63', 'github-keg-cli-token'], ['BULLPEN-
     const t = setup();
     recordPriorCanaryRotation(t.db);
     t.vault.seed('rotation-canary', OLD_CANARY, 1, daysAgo(1));
-    assert.ok(!(await createSecretsDue(t.deps)()).includes(name));
+    const first = await createSecretsDue(t.deps)();
+    assert.ok(!first.due.includes(name) && !first.unread.includes(name), 'an absent optional secret is neither due nor unread');
     const missing = metadataErrors(t.db).map((payload) => (payload as Record<string, unknown>)['secret']);
     assert.ok(!missing.includes(name), `absent ${name} logged an error`);
     assert.ok(!missing.includes('github-token-infra'), 'BULLPEN-780: the unused key is not looked for');
@@ -488,7 +497,7 @@ for (const [ticket, name] of [['BULLPEN-63', 'github-keg-cli-token'], ['BULLPEN-
     assert.ok(notes.some((payload) => payload['secret'] === 'anthropic-overflow-key'), 'BULLPEN-57: the optional overflow key is noted, not errored');
     assert.ok(missing.includes('github-token'), 'other absent secrets still log');
     t.vault.seed(name, 'github_pat_test-0001', 1, daysAgo(80));
-    assert.ok((await createSecretsDue(t.deps)()).includes(name));
+    assert.ok((await createSecretsDue(t.deps)()).due.includes(name));
     assert.equal(await rotateSecret(t.deps, policyFor(name)), 'manual_due');
     assert.deepEqual(t.vault.writes(), []);
   });

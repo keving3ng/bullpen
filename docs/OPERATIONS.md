@@ -2765,7 +2765,10 @@ Keg service tokens are not rotated: coordinator runs use minted, expiring Keg cr
   holding each secret's outcome.
 - **Metadata read failures** (for example 403 before the policy below exists) log one `error`
   event (`stage: secret_metadata`, the secret name and error code) per secret per local day and
-  count as not due. They never stop the job or the heartbeat. A 403 on a metadata read or a write
+  count as could not check, never as not due. The job goes on to the other secrets and reports
+  `error`; the heartbeat lists `secrets` under failing checks (after three beats in a row, as other
+  checks do) and keeps a reminder it had already given. An optional secret that was never stored
+  is not a failure. A 403 on a metadata read or a write
   triggers a fresh secret-store role login only when the cached token is at least an hour old, so a missing
   policy costs at most one login per hour.
 

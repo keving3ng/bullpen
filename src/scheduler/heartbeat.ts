@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { REWORK_STAGE } from '../release/rework.js';
+import type { SecretsDue } from '../rotation/rotate.js';
 import type { KegClient } from '../clients/keg.js';
 import { healthServiceKey } from '../config.js';
 import type { ProjectConfig } from '../config.js';
@@ -57,7 +58,7 @@ export interface HeartbeatDeps extends ReadyCandidateDeps {
   tz: string;
   keg: Pick<KegClient, 'serviceStatus'>;
   leon: Pick<Leon, 'handle'>;
-  secretsDue?: () => Promise<string[]>;
+  secretsDue?: () => Promise<SecretsDue>;
   dispatcher?: Pick<Supervisor, 'dispatch'>;
   docsGaps?: () => Promise<string[]>;
   unblockDependencies?: (only?: readonly string[]) => Promise<string[]>;
@@ -344,9 +345,16 @@ function endedBadCursor(previous: StoredHeartbeat | undefined, now: Date): strin
 }
 
 async function collectSecretsDue(deps: HeartbeatDeps, failures: Record<string, number>, last: string[]): Promise<string[]> {
-  const secretsDue = deps.secretsDue;
-  if (secretsDue === undefined) return [];
-  return runCheck(deps, failures, SECRETS_CHECK, secretsDue, last);
+  if (deps.secretsDue === undefined) return [];
+  try {
+    const { due, unread } = await deps.secretsDue();
+    if (unread.length === 0) delete failures[SECRETS_CHECK];
+    else recordCheckFailure(deps, failures, SECRETS_CHECK, new Error(`secret age could not be read: ${unread.join(', ')}`));
+    return [...due, ...last.filter((name) => unread.includes(name))];
+  } catch (error) {
+    recordCheckFailure(deps, failures, SECRETS_CHECK, error);
+    return last;
+  }
 }
 
 async function collectDocsGaps(deps: HeartbeatDeps, failures: Record<string, number>): Promise<string[]> {

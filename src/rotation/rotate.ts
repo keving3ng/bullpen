@@ -11,7 +11,12 @@ import type { Redactor } from '../store/redact.js';
 import { SECRET_POLICIES, secretAgeDays } from './policy.js';
 import type { SecretPolicy } from './policy.js';
 
-export type RotationOutcome = 'rotated' | 'not_due' | 'manual_due' | 'failed';
+export type RotationOutcome = 'rotated' | 'not_due' | 'manual_due' | 'failed' | 'unread';
+
+export interface SecretsDue {
+  due: string[];
+  unread: string[];
+}
 
 export interface SecretAgeDeps {
   db: DatabaseSync;
@@ -53,6 +58,7 @@ const RANDOM_VALUE_BYTES = 32;
 const STORE_ERROR_STAGE = 'rotation_store';
 const ROTATION_ERROR_STAGE = 'rotation';
 const BAD_METADATA_CODE = 'bad_updated_time';
+const FAILED_OUTCOMES: readonly RotationOutcome[] = ['failed', 'unread'];
 const OUTCOME_STAGES = ['rotated', 'verify_failed', 'restored', 'restore_failed'];
 
 function errorCode(error: unknown): string {
@@ -181,35 +187,37 @@ function isDue(deps: SecretAgeDeps, policy: SecretPolicy, metadata: SecretMetada
   return failedAt !== undefined && metadata.version <= failedAt;
 }
 
-async function checkDue(deps: SecretAgeDeps, policy: SecretPolicy): Promise<DueCheck | undefined> {
+async function checkDue(deps: SecretAgeDeps, policy: SecretPolicy): Promise<DueCheck | 'absent' | 'unread'> {
   let metadata: SecretMetadata;
   try {
     metadata = await deps.secrets.getSecretMetadata(policy.name);
   } catch (error) {
     if (policy.mayBeAbsent === true && error instanceof SecretError && error.code === 'vault_secret_missing') {
       noteAbsentOnce(deps, policy.name);
-      return undefined;
+      return 'absent';
     }
     logMetadataFailure(deps, policy.name, errorCode(error));
-    return undefined;
+    return 'unread';
   }
   const age = secretAgeDays(metadata.updatedTime, deps.now());
   if (age === undefined) {
     logMetadataFailure(deps, policy.name, BAD_METADATA_CODE);
-    return undefined;
+    return 'unread';
   }
   return { due: isDue(deps, policy, metadata, age), metadata };
 }
 
-export function createSecretsDue(deps: SecretAgeDeps): () => Promise<string[]> {
+export function createSecretsDue(deps: SecretAgeDeps): () => Promise<SecretsDue> {
   return async () => {
     const due: string[] = [];
+    const unread: string[] = [];
     for (const policy of deps.policies ?? SECRET_POLICIES) {
       if (!isTracked(deps, policy)) continue;
       const check = await checkDue(deps, policy);
-      if (check?.due === true) due.push(policy.name);
+      if (check === 'unread') unread.push(policy.name);
+      else if (check !== 'absent' && check.due) due.push(policy.name);
     }
-    return due;
+    return { due, unread };
   };
 }
 
@@ -288,7 +296,8 @@ async function rotateWith(deps: RotationDeps, policy: SecretPolicy, provider: Pr
 export async function rotateSecret(deps: RotationDeps, policy: SecretPolicy): Promise<RotationOutcome> {
   if (!isTracked(deps, policy)) return 'not_due';
   const check = await checkDue(deps, policy);
-  if (check === undefined) return 'not_due';
+  if (check === 'unread') return 'unread';
+  if (check === 'absent') return 'not_due';
   if (!check.due && !needsFirstRotation(deps, policy)) return 'not_due';
   const provider = providerFor(deps, policy);
   if (provider === undefined) return 'manual_due';
@@ -309,6 +318,6 @@ export function createRotationRunner(deps: RotationDeps): JobRunner {
       outcomes[policy.name] = await rotateSecret(deps, policy);
     }
     appendEvent(deps.db, deps.redactor, { actor: ROTATION_ACTOR, kind: 'rotation', payload: { stage: 'run', writes: deps.writes, outcomes } });
-    return Object.values(outcomes).includes('failed') ? 'error' : 'ok';
+    return Object.values(outcomes).some((outcome) => FAILED_OUTCOMES.includes(outcome)) ? 'error' : 'ok';
   };
 }

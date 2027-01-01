@@ -487,9 +487,21 @@ test('a project removed from config drops out of the stored snapshot', async () 
 
 test('secrets due come from the optional dep and are reported once', async () => {
   const h = harness();
-  h.deps.secretsDue = async () => ['github-token'];
+  h.deps.secretsDue = async () => ({ due: ['github-token'], unread: [] });
   assert.deepEqual((await runHeartbeat(h.deps)).changes, [{ kind: 'secret_due', ref: 'github-token' }]);
   assert.equal((await runHeartbeat(h.deps)).wokeLeon, false);
+});
+
+test('BULLPEN-855: an unreadable secret age fails the secrets check and keeps the reminder already given', async () => {
+  const h = harness();
+  h.deps.secretsDue = async () => ({ due: ['github-token'], unread: [] });
+  await runHeartbeat(h.deps);
+  h.deps.secretsDue = async () => ({ due: ['claude-oauth-token'], unread: ['github-token'] });
+  assert.deepEqual((await runHeartbeat(h.deps)).changes, [{ kind: 'secret_due', ref: 'claude-oauth-token' }]);
+  await runHeartbeat(h.deps);
+  assert.deepEqual((await runHeartbeat(h.deps)).changes, [{ kind: 'check_failing', ref: 'secrets' }]);
+  h.deps.secretsDue = async () => ({ due: ['github-token', 'claude-oauth-token'], unread: [] });
+  assert.deepEqual((await runHeartbeat(h.deps)).changes, []);
 });
 
 test('docs gaps come from the optional dep: reported once, fenced as repo text, and a failing check reports nothing', async () => {
