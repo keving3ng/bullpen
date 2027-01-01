@@ -7,7 +7,7 @@ import { findAgentExitJson, findLastAgentRunOfRun } from '../store/agent-runs.js
 import type { Redactor } from '../store/redact.js';
 import { parsedJson, readRunState } from '../store/run-state.js';
 import { renewStoredClaim } from './claim-lease.js';
-import { applyDecisionToWorkbench, FINAL_STATUS, outcomeEventFor, ticketHolds } from './finalize.js';
+import { applyDecisionToWorkbench, asHeldBy, FINAL_STATUS, outcomeEventFor, ticketHolds } from './finalize.js';
 import type { Decision, FinalizeTarget, Termination } from './finalize.js';
 import { agentRecordSchema } from './reporter/contract.js';
 import { readRunFact, saveRunFact } from './run-facts.js';
@@ -111,19 +111,20 @@ async function writeOnce(host: ResumeHost, decision: Decision): Promise<ResumedF
   const state = await host.wb.getTicketState(host.ticketId);
   const { status } = state.ticket;
   if (ticketHolds(state, decision, host.redact)) {
+    const found = asHeldBy(state, decision);
     host.wrote(true);
-    reportWritten(host, decision);
-    return writtenAs(decision, true);
+    reportWritten(host, found);
+    return writtenAs(found, true);
   }
   const held = status === 'in_progress';
   const redeliverable = status === 'ready' && (decision.kind === 'done' || decision.kind === 'blocked');
   if (!held && !redeliverable) return { status: TICKET_CHANGED, decision, wroteNow: false };
   if (held && await claimLost(host)) return writtenAs({ kind: 'lost_claim' }, false);
   const safe: Decision = !held && decision.kind === 'done' ? { kind: 'blocked', reason: UNFINISHED_REASON } : decision;
-  await applyDecisionToWorkbench(targetOf(host, held ? host.claimToken : undefined), safe);
+  const applied = await applyDecisionToWorkbench(targetOf(host, held ? host.claimToken : undefined), safe);
   host.wrote(true);
-  reportWritten(host, safe);
-  return writtenAs(safe, true);
+  reportWritten(host, applied);
+  return writtenAs(applied, true);
 }
 
 export async function resumeFinish(host: ResumeHost, decision: Decision, written: boolean | undefined): Promise<ResumedFinish> {

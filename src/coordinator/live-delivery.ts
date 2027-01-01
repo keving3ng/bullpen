@@ -8,6 +8,7 @@ import { activeHold } from '../store/holds.js';
 import type { Redactor } from '../store/redact.js';
 import { ticketSummary } from '../store/ticket-summaries.js';
 import { errorMessage } from '../errors.js';
+import { isSecurityTicket, secondAgentReason } from '../second-agent.js';
 import { activeDeployRetry, mayRedeploy, redeployedRecently } from './deploy-retry.js';
 import type { RedeployBar } from './deploy-retry.js';
 import { finishedProof } from './finalize.js';
@@ -56,14 +57,10 @@ function needsWorkbenchRelease(paths: readonly string[]): boolean {
   return needsChecker(paths) || paths.some((path) => path === 'docs/agent-loop.md' || path.startsWith('workbench/'));
 }
 
-function reviewOfLiveWork(decision: BlockedDecision, commit: string): Decision {
-  return {
-    kind: 'blocked',
-    cause: 'verification',
-    alreadyLive: true,
-    reason: `${commit} was already live when the run ended, so the release job never had a second agent confirm it. Check the ticket is finished before closing it.`,
-    ...(decision.retro === undefined ? {} : { retro: decision.retro }),
-  };
+function reviewOfLiveWork(decision: BlockedDecision, ticket: WorkbenchTicket, commit: string): Decision {
+  const review = { kind: 'blocked', cause: 'verification', alreadyLive: true, ...(decision.retro === undefined ? {} : { retro: decision.retro }) } as const;
+  if (isSecurityTicket(ticket)) return { ...review, reason: secondAgentReason(commit), secondAgent: {} };
+  return { ...review, reason: `${commit} was already live when the run ended, so the release job never had a second agent confirm it. Check the ticket is finished before closing it.` };
 }
 
 function checkTicketOf(ticketId: string, ticket: WorkbenchTicket | undefined): { id: string; title: string; description: string; acceptance: string } {
@@ -121,10 +118,10 @@ export class LiveDelivery {
       const commit = await this.host.fullCommitOnMain(run.project, decision.mergedCommit);
       const ticket = await run.wb.getTicket(run.ticketId);
       if (this.host.isHeldInWorkbench(ticket) || activeHold(this.host.db, run.ticketId, this.host.now()) !== undefined) return decision;
-      if (isShipped(this.host.db, run.ticketId, commit)) return reviewOfLiveWork(decision, commit);
+      if (isShipped(this.host.db, run.ticketId, commit)) return reviewOfLiveWork(decision, ticket, commit);
       const live = latestLiveRelease(this.host.db)?.head;
       const unreleased = await this.host.changesOnMain(run.project, live, commit);
-      return unreleased.length === 0 ? reviewOfLiveWork(decision, commit) : { ...decision, mergedCommit: commit, releaseWait: commit };
+      return unreleased.length === 0 ? reviewOfLiveWork(decision, ticket, commit) : { ...decision, mergedCommit: commit, releaseWait: commit };
     } catch (error) {
       run.record('warn', { runId: run.runId, stage: 'release_wait', message: this.host.redactor.redact(errorMessage(error)) });
       return decision;

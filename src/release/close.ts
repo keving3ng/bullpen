@@ -3,6 +3,7 @@ import { AWAITING_RELEASE_ACTION } from '../coordinator/finalize.js';
 import { isMarkedHeld } from '../kevin-hold.js';
 import { errorMessage } from '../errors.js';
 import { whenOnKevinsList, withdrawnBecause } from '../off-kevin-list.js';
+import { isSecurityLabel, isSecurityTicket, secondAgentBlocker, secondAgentReason } from '../second-agent.js';
 
 const BLOCKED = 'blocked';
 const READY = 'ready';
@@ -14,6 +15,7 @@ const HELD_RESOLUTION = { owner: 'agent', action: 'Leon reviews' };
 export const UNTRUSTED_SKIP = 'untrusted';
 const HELD_SKIP = 'on hold';
 const REVIEW_SKIP = 'for review';
+const SECOND_AGENT_SKIP = 'for a second agent';
 
 export interface CloseDeps {
   workbench: Pick<WorkbenchClient, 'getTicketState' | 'updateTicket'>;
@@ -23,6 +25,8 @@ export interface CloseDeps {
 
 export interface SettleDeps extends CloseDeps {
   isHeld: (ticketId: string) => boolean;
+  liveCommit: string;
+  now: () => Date;
 }
 
 export interface CloseOutcome {
@@ -62,11 +66,20 @@ export async function sendBackHeld(deps: CloseDeps, ticketId: string, reason: st
   return 'sent';
 }
 
+async function parkForSecondAgent(deps: SettleDeps, state: TicketState): Promise<string> {
+  const reason = deps.redact(secondAgentReason(deps.liveCommit));
+  const withdrawn = withdrawnBecause(deps, `The release wait no longer needs Kevin. ${reason}`);
+  await deps.workbench.updateTicket(state.ticket.id, state.ticket.version, { status: BLOCKED, blocker: secondAgentBlocker(reason, deps.now()), ...whenOnKevinsList(state, withdrawn) });
+  return SECOND_AGENT_SKIP;
+}
+
 async function handToReview(deps: SettleDeps, ticketId: string, reason: string): Promise<string> {
   const state = await deps.workbench.getTicketState(ticketId);
   if (!(await deps.isTrusted(state.ticket))) return UNTRUSTED_SKIP;
   if (!waitsOnRelease(state)) return state.ticket.status;
-  if (isMarkedHeld(state) || deps.isHeld(ticketId)) return HELD_SKIP;
+  const unsecured = { ...state.ticket, labels: state.ticket.labels.filter((label) => !isSecurityLabel(label)) };
+  if (isMarkedHeld({ ticket: unsecured, blocker: state.blocker }) || deps.isHeld(ticketId)) return HELD_SKIP;
+  if (isSecurityTicket(state.ticket)) return parkForSecondAgent(deps, state);
   const sent = await sendBackHeld(deps, ticketId, reason);
   return sent === 'sent' ? REVIEW_SKIP : state.ticket.status;
 }

@@ -15,7 +15,7 @@ export interface RunTally {
 export type RunReportOutcome = AgentRunReport['outcome'];
 
 function runReportOutcome(decision: Decision): RunReportOutcome {
-  if (decision.kind === 'done') return 'succeeded';
+  if (decision.kind === 'done' || (decision.kind === 'blocked' && decision.secondAgent !== undefined)) return 'succeeded';
   return decision.kind === 'blocked' && (decision.releaseWait !== undefined || decision.alreadyLive === true || decision.resultsWait !== undefined) ? 'succeeded' : 'failed';
 }
 

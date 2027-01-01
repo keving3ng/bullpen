@@ -57,6 +57,11 @@ export interface SelfDeployHandoffHost {
   event: (kind: EventKind, fields: { project: string; ticket: string; payload: Record<string, unknown> }) => void;
 }
 
+interface DecisionWrite {
+  written: Decision;
+  failure?: string;
+}
+
 export class SelfDeployHandoff {
   constructor(private readonly host: SelfDeployHandoffHost) {}
 
@@ -104,7 +109,7 @@ export class SelfDeployHandoff {
   }
 
   async park(row: AwaitingRow, decision: BlockedDecision): Promise<boolean> {
-    const failure = await this.writeDecision(row, decision);
+    const { failure } = await this.writeDecision(row, decision);
     if (failure !== undefined) {
       this.host.event('error', { project: row.project, ticket: row.ticket, payload: { runId: row.id, message: `workbench block for approval failed: ${failure}` } });
       return false;
@@ -113,8 +118,8 @@ export class SelfDeployHandoff {
     return true;
   }
 
-  async writeFinish(row: AwaitingRow, decision: AwaitingDecision): Promise<string | undefined | 'skipped'> {
-    if (decision.kind === 'lost_claim') return undefined;
+  async writeFinish(row: AwaitingRow, decision: AwaitingDecision): Promise<DecisionWrite | 'skipped'> {
+    if (decision.kind === 'lost_claim') return { written: decision };
     if (row.self_deploy_parked_at === null) return this.writeDecision(row, decision);
     const found = await readResult(() => this.host.workbench(coordinatorAgent(row.project, row.ticket)).getTicketState(row.ticket));
     if (!found.read) {
@@ -130,7 +135,7 @@ export class SelfDeployHandoff {
     return whenOnKevinsList(parked, withdrawnBecause(this.host.redactor, why)).off_kevin_list;
   }
 
-  private async writeDecision(row: AwaitingRow, decision: Decision, offKevinList?: OffKevinList): Promise<string | undefined> {
+  private async writeDecision(row: AwaitingRow, decision: Decision, offKevinList?: OffKevinList): Promise<DecisionWrite> {
     const target = {
       offKevinList,
       wb: this.host.workbench(coordinatorAgent(row.project, row.ticket)),
@@ -142,10 +147,9 @@ export class SelfDeployHandoff {
       retroactiveReason: `Keg self-deploy ${row.self_deploy_id} finished after Kevin's keg-stamper approval; the ticket was blocked for it, so it holds no claim`,
     };
     try {
-      await applyDecisionToWorkbench(target, decision);
-      return undefined;
+      return { written: await applyDecisionToWorkbench(target, decision) };
     } catch (error) {
-      return errorMessage(error);
+      return { written: decision, failure: errorMessage(error) };
     }
   }
 

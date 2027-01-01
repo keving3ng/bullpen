@@ -277,8 +277,9 @@ export class PrDelivery {
       retroactiveReason: `pull request ${row.pr_url} was merged; the ticket waited on it, so it holds no claim`,
       withdrawReason: merged.kind === 'done' ? `pull request ${row.pr_url} merged; its deploy is still to run` : `pull request ${row.pr_url} was not merged`,
     };
+    let written: Decision = next;
     try {
-      if (!resumed) await applyDecisionToWorkbench(target, next);
+      if (!resumed) written = await applyDecisionToWorkbench(target, next);
     } catch (error) {
       if (state.ticket.status === PR_REVIEW_STATUS && isForbidden(error)) {
         await this.endRefusedReviewWatch(row, errorMessage(error));
@@ -288,9 +289,10 @@ export class PrDelivery {
       return this.endAfterDayOfRefusals(row, wb, error, endingOf(row.pr_url, merged, next));
     }
     if (merged.kind === 'done') await this.recordMerge(row, wb, delivered);
-    const outcome = outcomeEventFor(next);
+    const outcome = outcomeEventFor(written);
     if (outcome !== undefined) this.host.event(outcome.kind, { ...context, payload: { runId: row.run_id, ...outcome.payload } });
-    this.host.endRow(row.run_id, FINAL_STATUS[next.kind], next.kind);
+    const ended = written.kind === 'blocked' ? written.kind : next.kind;
+    this.host.endRow(row.run_id, FINAL_STATUS[ended], ended);
     if (delivered.kind === 'done') this.afterMerged(row, delivered);
     return true;
   }

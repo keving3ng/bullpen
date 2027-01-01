@@ -60,6 +60,7 @@ import { parseAskTap } from '../messaging/ask-buttons.js';
 import type { TurnOrigin } from '../leon/turn-context.js';
 import { createShippedCloseHandler } from './close-on-answer.js';
 import { KEVIN_DECISIONS_ENV } from '../selfdeploy/reviewer.js';
+import { SECOND_AGENT_ACTION } from '../second-agent.js';
 
 const START = new Date('2026-12-12T15:00:00Z');
 const HEAD = 'a'.repeat(40);
@@ -990,6 +991,15 @@ test('BULLPEN-427: a shipped ticket on hold, by label or by /hold, stays blocked
   upsertHold(h.db, { ticket: 'BULLPEN-95', reason: 'wait', setBy: 'kevin', setAt: START.toISOString(), untilIso: undefined });
   await h.beats(3);
   assert.deepEqual([confirmedIn(h.records), h.updates], [['BULLPEN-127'], []]);
+});
+
+test('BULLPEN-844: a shipped security ticket waits for a second agent, not for Leon or Kevin, unless Kevin holds it', async () => {
+  const secured = { ...WAITING, labels: ['security'] };
+  const h = setup({ tickets: { ...ALL_WAITING, 'BULLPEN-94': secured, 'BULLPEN-95': { ...WAITING, labels: ['security', 'hold'] } } });
+  await h.beats(3);
+  assert.deepEqual(h.updates.map((update) => update.id), ['BULLPEN-94']);
+  assert.deepEqual((h.updates[0]?.patch['blocker'] as { resolution: unknown }).resolution, { owner: 'agent', action: SECOND_AGENT_ACTION });
+  assert.equal(h.sent.length, 0);
 });
 
 test('BULLPEN-163 (review 1): a failed release is never retried for the same main commit and Kevin hears once; a new commit ships', async () => {

@@ -615,9 +615,9 @@ const RUNNING_ROW_COLUMNS = 'id, project, ticket, claim_token, worktree, self_de
 
 const TICKET_CHANGED_STATUS = 'ticket_changed';
 
-function finishStatus(decision: AwaitingDecision, written: string | undefined | 'skipped'): string {
-  if (written === 'skipped') return TICKET_CHANGED_STATUS;
-  if (written !== undefined) return FINALIZE_FAILED_STATUS;
+function finishStatus(decision: Decision, failure: string | undefined | 'skipped'): string {
+  if (failure === 'skipped') return TICKET_CHANGED_STATUS;
+  if (failure !== undefined || decision.kind === 'shutdown') return FINALIZE_FAILED_STATUS;
   return FINAL_STATUS[decision.kind];
 }
 
@@ -3212,6 +3212,7 @@ export class Supervisor {
     try {
       decision = await this.handOffToKevinsAgent(run, decision);
       const { failure, written } = await this.writeWorkbench(run, decision);
+      if (written.kind !== 'shutdown' && written !== decision) this.saveFact(run, 'finalDecision', written);
       decision = written;
       if (decision.kind !== 'shutdown') this.saveFact(run, 'resultWritten', failure === undefined);
       const outcome = outcomeEventFor(decision);
@@ -3498,13 +3499,14 @@ export class Supervisor {
     const decision: AwaitingDecision = checked.kind === 'done' || checked.kind === 'blocked' || checked.kind === 'lost_claim' ? checked : keg;
     this.deps.liveCheck?.discard(row.id);
     const runContext = { ...context, runId: row.id };
-    const written = await this.selfDeploys.writeFinish(row, decision);
-    const failure = written === 'skipped' ? undefined : written;
-    const outcomeEvent = written === 'skipped' ? undefined : outcomeEventFor(decision);
+    const write = await this.selfDeploys.writeFinish(row, decision);
+    const written = write === 'skipped' ? decision : write.written;
+    const failure = write === 'skipped' ? undefined : write.failure;
+    const outcomeEvent = write === 'skipped' ? undefined : outcomeEventFor(written);
     if (outcomeEvent !== undefined) this.event(outcomeEvent.kind, { ...context, payload: { runId: row.id, ...outcomeEvent.payload } });
     if (failure !== undefined) this.event('error', { ...context, payload: { runId: row.id, message: `workbench finalize failed: ${failure}` } });
-    const status = finishStatus(decision, written);
-    const outcome = written === undefined ? decision.kind : status;
+    const status = finishStatus(written, write === 'skipped' ? write : failure);
+    const outcome = write !== 'skipped' && failure === undefined ? written.kind : status;
     this.workspace.unlinkIfPresent(kegTokenFileFor(this.deps.config.dataDir, row.id), runContext);
     const slotUid = slotUidOfRun(this.deps.db, row.id);
     await this.killSlot(row.project, slotUid);
@@ -3512,7 +3514,7 @@ export class Supervisor {
     if (row.worktree !== null) await this.removeWorkDir({ ...runContext, workDir: row.worktree, slotUid }, decision.kind !== 'done');
     await this.killSlot(row.project, slotUid);
     await this.shareSlotMemory(slotUid);
-    endRunReport(this.deps.runReports, row.id, decision);
+    endRunReport(this.deps.runReports, row.id, written);
     this.endRow(row.id, status, outcome);
     this.event('run_end', { ...context, payload: { runId: row.id, status, outcome } });
     if (row.keg_credential_id !== null) await this.revokeMintedCredential(runContext, row.keg_credential_id);

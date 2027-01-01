@@ -23,6 +23,7 @@ import { RELEASE_STOP_OUTCOME } from '../run-outcomes.js';
 import { DEPLOY_RETRY_ACTION, deployPendingOf } from './deploy-retry.js';
 import type { DeployPending } from './deploy-retry.js';
 import { CLAIMLESS_STOP_STATUSES } from '../workbench-contract.js';
+import { isSecurityTicket, secondAgentBlocker, secondAgentReason, waitsForSecondAgent } from '../second-agent.js';
 
 export type Termination =
   | { kind: 'lost_claim' }
@@ -35,7 +36,7 @@ export type Termination =
 
 export type Decision =
   | { kind: 'done'; result: CoordinatorResult }
-  | { kind: 'blocked'; reason: string; cause?: BlockerCause; releaseCommit?: string; releaseProof?: string; mergedCommit?: string; releaseWait?: string; testsFailed?: true; pushConfirmed?: true; alreadyLive?: true; fromCoordinator?: true; retro?: Retro; userAction?: string; configChange?: ConfigChangeWait; waitsOn?: readonly string[]; deployPending?: DeployPending; deployRetry?: DeployPending; resultsWait?: ResultsWait; handoff?: HandoffNote & { reason: string }; handedOff?: true }
+  | { kind: 'blocked'; reason: string; cause?: BlockerCause; releaseCommit?: string; releaseProof?: string; mergedCommit?: string; releaseWait?: string; testsFailed?: true; pushConfirmed?: true; alreadyLive?: true; fromCoordinator?: true; retro?: Retro; userAction?: string; configChange?: ConfigChangeWait; waitsOn?: readonly string[]; deployPending?: DeployPending; deployRetry?: DeployPending; resultsWait?: ResultsWait; handoff?: HandoffNote & { reason: string }; handedOff?: true; secondAgent?: { result?: CoordinatorResult } }
   | { kind: 'limit_hit'; resetsAt: number | undefined }
   | { kind: 'setup_failed'; message: string; outage?: OutageService }
   | Termination;
@@ -76,6 +77,7 @@ const HTTP_SERVER_ERROR_MIN = 500;
 const STATUS_UNREACHABLE = 0;
 
 type BlockedDecision = Extract<Decision, { kind: 'blocked' }>;
+type DoneDecision = Extract<Decision, { kind: 'done' }>;
 
 function saysRelease(cause: BlockerCause | undefined): boolean {
   return cause === AWAITING_RELEASE_CAUSE || cause === CLAIMED_RELEASE_CAUSE;
@@ -283,9 +285,23 @@ function doneResultParts(text: string): unknown[] {
   return [text.slice(0, at), parsedJson(evidence) ?? evidence];
 }
 
+function awaitingSecondAgent({ result }: DoneDecision): BlockedDecision {
+  const retro = result.retro === undefined ? {} : { retro: result.retro };
+  return { kind: 'blocked', cause: 'verification', reason: secondAgentReason(result.evidence.commit), secondAgent: { result }, ...retro };
+}
+
+function isParkedForSecondAgent(state: TicketState): boolean {
+  return state.ticket.status === 'blocked' && waitsForSecondAgent(state.blocker);
+}
+
+export function asHeldBy(state: TicketState, decision: Decision): Decision {
+  return decision.kind === 'done' && isParkedForSecondAgent(state) ? awaitingSecondAgent(decision) : decision;
+}
+
 export function ticketHolds(state: TicketState, decision: Decision, redact: (text: string) => string): boolean {
   if (decision.kind === 'done') {
-    return state.ticket.status === 'done' && state.result !== undefined && holdsDoneResult(state.result, decision.result, redact);
+    const ended = state.ticket.status === 'done' || isParkedForSecondAgent(state);
+    return ended && state.result !== undefined && holdsDoneResult(state.result, decision.result, redact);
   }
   if (decision.kind !== 'blocked') return false;
   if (decision.resultsWait !== undefined && state.ticket.status === WAITING_STATUS) return true;
@@ -296,8 +312,14 @@ function blockedPatch(cause: string, reason: string, resolution: Record<string, 
   return { status: 'blocked', blocker: { cause, reason, resolution } };
 }
 
+function secondAgentPatch(reason: string, result: CoordinatorResult | undefined): Record<string, unknown> {
+  const kept = result === undefined ? {} : { result: formatDoneResult(result) };
+  return { status: 'blocked', blocker: secondAgentBlocker(reason, new Date()), ...kept };
+}
+
 function ticketPatchFor(decision: Decision): Record<string, unknown> | undefined {
   if (decision.kind === 'done') return { status: 'done', blocker: null, result: formatDoneResult(decision.result) };
+  if (decision.kind === 'blocked' && decision.secondAgent !== undefined) return secondAgentPatch(decision.reason, decision.secondAgent.result);
   if (decision.kind === 'blocked' && decision.deployRetry !== undefined) return blockedPatch(EXTERNAL_SYSTEM_CAUSE, decision.reason, { owner: 'agent', action: DEPLOY_RETRY_ACTION });
   if (decision.kind === 'blocked' && decision.handedOff === true) return { status: 'blocked', blocker: staysStoppedBlocker(decision.reason, new Date(), HANDOFF_ACTION) };
   if (decision.kind === 'blocked') return blockedPatch(blockerCauseOf(decision) ?? DEFAULT_BLOCKED_CAUSE, withSteps(decision.reason, decision.userAction), blockedResolution(decision));
@@ -498,7 +520,23 @@ function withoutResultsWait(decision: Decision): Decision {
   return plain;
 }
 
+function writeContext(target: FinalizeTarget, decision: Decision): Record<string, unknown> {
+  if (decision.kind !== 'done') return target.withdrawReason === undefined ? {} : { reason: target.withdrawReason };
+  if (target.claimToken !== undefined || target.retroactiveReason === undefined) return {};
+  return { retroactive_reason: target.retroactiveReason };
+}
+
+async function writeDone(target: FinalizeTarget, decision: DoneDecision): Promise<Decision> {
+  let written: Decision = decision;
+  await updateWithRetry(target, (ticket) => {
+    written = isSecurityTicket(ticket) ? awaitingSecondAgent(decision) : decision;
+    return { ...ticketPatchFor(written), ...writeContext(target, written) };
+  });
+  return written;
+}
+
 async function applyDecisionToWorkbenchFallback(target: FinalizeTarget, decision: Decision): Promise<Decision> {
+  if (decision.kind === 'done') return writeDone(target, decision);
   if (await wroteWait(target, decision)) return decision;
   await writePlainDecision(target, decision);
   return withoutResultsWait(decision);
@@ -516,10 +554,8 @@ async function writePlainDecision(target: FinalizeTarget, decision: Decision): P
   }
   const patch = ticketPatchFor(decision);
   if (patch !== undefined) {
-    const retroactive = decision.kind === 'done' && target.claimToken === undefined && target.retroactiveReason !== undefined;
-    const withdraw = decision.kind !== 'done' && target.withdrawReason !== undefined ? { reason: target.withdrawReason } : {};
     const write = needsKevinsHands(decision) ? writeKevinSteps : updateWithRetry;
-    await write(target, retroactive ? { ...patch, retroactive_reason: target.retroactiveReason } : { ...patch, ...withdraw });
+    await write(target, { ...patch, ...writeContext(target, decision) });
     return;
   }
   if (decision.kind === 'limit_hit' && target.claimToken !== undefined) await releaseWithRetry(target, target.claimToken, LIMIT_RELEASE_REASON);
@@ -555,7 +591,7 @@ export function outcomeEventFor(decision: Decision): { kind: EventKind; payload:
   if (decision.kind === 'blocked' && decision.configChange !== undefined) return { kind: 'blocked', payload: { reason: decision.reason, ...configChangeEventFields(decision.configChange) } };
   if (decision.kind === 'blocked') {
     const ships = mergeVerified(decision) ? { shipsOnRelease: true } : {};
-    const waits = decision.releaseWait !== undefined || decision.deployRetry !== undefined || (decision.waitsOn?.length ?? 0) > 0 ? { waitsOnCode: true } : {};
+    const waits = decision.releaseWait !== undefined || decision.secondAgent !== undefined || decision.deployRetry !== undefined || (decision.waitsOn?.length ?? 0) > 0 ? { waitsOnCode: true } : {};
     const results = decision.resultsWait === undefined ? {} : { cause: RESULTS_WAIT_CAUSE, waitsOnCode: true };
     const cause = blockerCauseOf(decision);
     return { kind: 'blocked', payload: { reason: decision.reason, ...(cause === undefined ? {} : { cause }), ...waits, ...ships, ...results, ...deployRetryFields(decision.deployRetry) } };

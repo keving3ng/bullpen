@@ -1916,8 +1916,8 @@ export class ReleaseJob {
     const outcome: CloseOutcome = { closed: [], skipped: [], failed: [] };
     const { confirmed, notReached } = await confirmTickets(this.confirmDeps(row), row);
     const live = `Bullpen's release ${releaseId} (self-deploy ${selfDeployId}) is live at ${row.head}, but`;
-    await handUnconfirmedToReview(this.settleDeps(), row.closable.filter((id) => !Object.hasOwn(confirmed, id) && !notReached.includes(id)), `${live} no second agent confirmed this ticket is finished, so it was not closed.`, outcome);
-    await handUnconfirmedToReview(this.settleDeps(), notReached, `${live} this ticket was not reached: checking the release ended before a second agent could judge it, so it was not closed.`, outcome);
+    await handUnconfirmedToReview(this.settleDeps(row.head), row.closable.filter((id) => !Object.hasOwn(confirmed, id) && !notReached.includes(id)), `${live} no second agent confirmed this ticket is finished, so it was not closed.`, outcome);
+    await handUnconfirmedToReview(this.settleDeps(row.head), notReached, `${live} this ticket was not reached: checking the release ended before a second agent could judge it, so it was not closed.`, outcome);
     const closeTriesLeft = row.closeAttempts + 1 < MAX_CLOSE_ATTEMPTS;
     if (outcome.failed.length > 0 && closeTriesLeft) {
       countCloseAttempt(deps.db, row.id);
@@ -1934,7 +1934,7 @@ export class ReleaseJob {
       return;
     }
     outcome.closed = recorded.state === 'recorded' ? [...recorded.closed] : [];
-    await handUnconfirmedToReview(this.settleDeps(), Object.keys(confirmed).filter((id) => !outcome.closed.includes(id)), `${live} Workbench did not close this ticket.`, outcome);
+    await handUnconfirmedToReview(this.settleDeps(row.head), Object.keys(confirmed).filter((id) => !outcome.closed.includes(id)), `${live} Workbench did not close this ticket.`, outcome);
     if (outcome.failed.length > 0 && closeTriesLeft) {
       countCloseAttempt(deps.db, row.id);
       this.retryLater(row, outcome, recorded);
@@ -1976,8 +1976,8 @@ export class ReleaseJob {
     this.event('error', { stage: 'release_close_retry', release: row.id, failed: outcome.failed, ...(record === undefined ? {} : { record }) });
   }
 
-  private settleDeps(): SettleDeps {
-    return { ...this.closeDeps(), isHeld: (id) => activeHold(this.deps.db, id, this.deps.now()) !== undefined };
+  private settleDeps(liveCommit: string): SettleDeps {
+    return { ...this.closeDeps(), liveCommit, now: this.deps.now, isHeld: (id) => activeHold(this.deps.db, id, this.deps.now()) !== undefined };
   }
 
   private confirmDeps(row: ReleaseRow): ConfirmDeps {

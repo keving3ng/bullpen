@@ -10,13 +10,12 @@ import type { Redactor } from '../store/redact.js';
 import { isRecord } from '../errors.js';
 import { KEVIN_ACTION, recordKevinHold, staysStoppedBlocker, STOP_ACTION, writeLifted } from '../kevin-hold.js';
 import { NOT_STARTED_STATUSES } from '../workbench-contract.js';
+import { isSecurityTicket } from '../second-agent.js';
 
 export type ClosingStatus = 'done' | 'cancelled';
 export type CloseActor = 'kevin' | 'leon';
 
-export const SECURITY_CLOSE_REFUSAL = 'the ticket is labelled security: only Kevin closes it, in Workbench';
-const SECURITY_LABELS: readonly string[] = ['security', 'security-core'];
-const INVISIBLE_CHARACTERS = /\p{Cf}/gu;
+export const SECURITY_CLOSE_REFUSAL = 'the ticket is labelled security, or its labels cannot be read: Bullpen cannot close it; a second agent on the Mac closes it once it is live and independently reviewed';
 
 export interface CloseDeps {
   db: DatabaseSync;
@@ -34,9 +33,8 @@ export interface Closure {
   kevinSaid?: boolean;
 }
 
-export function securityCloseRefusal(ticket: Pick<WorkbenchTicket, 'labels'>): string | undefined {
-  const isSecurity = (ticket.labels ?? []).some((label) => SECURITY_LABELS.includes(label.normalize('NFKC').replace(INVISIBLE_CHARACTERS, '').trim().toLowerCase()));
-  return isSecurity ? SECURITY_CLOSE_REFUSAL : undefined;
+export function securityCloseRefusal(ticket: Pick<WorkbenchTicket, 'labels' | 'labelsUnreadable'>): string | undefined {
+  return isSecurityTicket(ticket) ? SECURITY_CLOSE_REFUSAL : undefined;
 }
 
 const CLOSE_TAKEN_BACK = 'Bullpen could not close the ticket, so it took back the wait it had only set for that close';
