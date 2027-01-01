@@ -332,8 +332,7 @@
         "actGuarded": 1
       },
       "src/rotation/rotate.ts": {
-        "failureTicket": 1,
-        "checkDue": 1
+        "failureTicket": 1
       },
       "src/scheduler/auto-dispatch.ts": {
         "inactiveWorkbenchProjects": 1
