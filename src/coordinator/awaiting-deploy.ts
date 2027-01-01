@@ -42,7 +42,7 @@ export interface AwaitingDeployHost {
   now: () => Date;
   intervalMs: number;
   readSelfDeploy: (id: string) => Promise<SelfDeployStatus>;
-  finish: (row: AwaitingRow, decision: AwaitingDecision) => Promise<void>;
+  finish: (row: AwaitingRow, decision: AwaitingDecision) => Promise<'ended' | 'unread'>;
   park: (row: AwaitingRow, decision: BlockedDecision) => Promise<boolean>;
   renewClaim: (row: AwaitingRow) => Promise<'ok' | 'lost'>;
   logError: (row: AwaitingRow | undefined, stage: string, message: string) => void;
@@ -184,8 +184,8 @@ export class AwaitingDeploys {
   }
 
   private async finishRow(row: AwaitingRow, decision: AwaitingDecision, kegTells = false): Promise<void> {
-    await this.host.finish(row, decision);
-    if (row.self_deploy_parked_at === null) return;
+    const end = await this.host.finish(row, decision);
+    if (end === 'unread' || row.self_deploy_parked_at === null) return;
     const resolution = resolutionOf(decision);
     const edited = await this.editParkNotice(row, resolution);
     if (kegTells || (edited && !offersRetry(resolution))) return;

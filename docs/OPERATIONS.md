@@ -728,7 +728,9 @@ Other projects get neither the file nor the variable.
      (BULLPEN-56; checked against the `notices` table by kind and ref). After Kevin's tap the ticket is finished when
      Keg decides. Before any write, Bullpen re-reads the ticket and writes only if it is still blocked
      with that exact `user_input` reason; otherwise it logs, writes nothing and ends the row
-     `ticket_changed`. A blocked ticket cannot be claimed in Workbench, so a done is sent with
+     `ticket_changed`. When the ticket cannot be read, the row stays `awaiting_deploy`, nothing is written or sent, and
+     the next check tries again, also after a restart; only a ticket Workbench no longer has (404) ends the row
+     (BULLPEN-732). A blocked ticket cannot be claimed in Workbench, so a done is sent with
      `retroactive_reason` (Workbench's route for completing without a claim, logged as
      `completed_retroactively`);
    - `queued`, `fetching`, `building`, `classified`, `approved`, `deploying`, `watching`: the claim

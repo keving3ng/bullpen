@@ -20,6 +20,7 @@ import { overflowCapHandler } from '../messaging/notice-text.js';
 import { createNotifier } from '../messaging/notifier.js';
 import type { Notice, Notifier } from '../messaging/notifier.js';
 import { KegError } from '../clients/keg.js';
+import { WorkbenchError } from '../clients/workbench.js';
 import { kegCredentialTtlSeconds, MAX_KEG_CREDENTIAL_TTL_SECONDS, Supervisor } from './supervisor.js';
 import type { RunSummary } from './supervisor.js';
 import { TICKET_ID, QUEUE_DISPATCH, CEILING_OF_THREE, SECRETS, MINTED_TOKEN, MINTED_ID, DONE_RESULT, makeHarness, dispatchAndWait, laterBy, waitFor, DAYTIME, recordingPacer, PAUSED, API_CREDIT_ONLY, insertOverflowCost, MINT_PATH, DEACTIVATE_DURING_MINT, SELF_DEPLOY_ID, SELF_DEPLOY_SHA, SELF_CREDENTIAL_ID, OLD_RUN_TICKET, selfDeployView, succeededView, recordFor, insertSelfDeployRun, SELF_DEPLOY_OPTIONS, selfHarness, patchOf, blockerOf } from './supervisor-harness.test.js';
@@ -1016,6 +1017,66 @@ test('M-d: a parked ticket someone moved on is not overwritten when Keg decides'
   assert.equal(h.wbCalls.filter((c) => c.method === 'updateTicket').length, 1, 'only the park was written');
   assert.equal(h.runRow(runId)?.['status'], 'ticket_changed');
   assert.ok(h.events().some((e) => e.kind === 'error' && String(e.payload['message']).includes('not overwritten')));
+});
+
+test('BULLPEN-732: a parked ticket that could not be read keeps its run, and the next good read writes the outcome', async () => {
+  const blocked = { status: 'blocked', summary: 'Waiting', evidence: {}, blocker_reason: 'waiting', blocker_cause: 'user_input' };
+  const rejected = selfDeployView('rejected', { workbench_task_id: TICKET_ID });
+  const cases = [
+    { name: 'went live', view: succeededView(TICKET_ID), failing: 1, restarts: false, status: 'done' },
+    { name: 'went live, read fails after the live check', view: succeededView(TICKET_ID), failing: 3, restarts: false, status: 'done' },
+    { name: 'rejected', view: rejected, failing: 1, restarts: false, status: 'blocked' },
+    { name: 'went live, then a restart', view: succeededView(TICKET_ID), failing: 1, restarts: true, status: 'done' },
+  ];
+  for (const { name, view, failing, restarts, status } of cases) {
+    const notices: Notice[] = [];
+    const ended: string[] = [];
+    let readsUntilFailure = Infinity;
+    const h = selfHarness({
+      fixture: 'stream-ok.jsonl', result: blocked, selfDeployRecord: recordFor(TICKET_ID),
+      selfDeployViews: [selfDeployView('pending_approval', { workbench_task_id: TICKET_ID }), view],
+      notify: async (notice) => { notices.push(notice); },
+      onRunEnd: (run) => { ended.push(run.status); },
+      onTicketStateRead: () => {
+        readsUntilFailure -= 1;
+        if (readsUntilFailure === 0) throw new WorkbenchError('workbench unreachable', 0);
+        return undefined;
+      },
+    });
+    const runId = await dispatchAndWait(h);
+    const before = notices.length;
+    readsUntilFailure = failing;
+    await h.sup.recheckSelfDeploys();
+    assert.equal(h.runRow(runId)?.['status'], 'awaiting_deploy', `${name}: the run is kept`);
+    assert.equal(h.wbCalls.filter((c) => c.method === 'updateTicket').length, 1, `${name}: nothing written unread`);
+    assert.deepEqual([notices.length, ended], [before, []], `${name}: nobody is told it ended`);
+    assert.ok(h.events().some((e) => e.kind === 'error' && String(e.payload['message']).includes('could not re-read the parked ticket')), name);
+    const next = restarts ? h.restart() : h.sup;
+    if (restarts) await next.reconcileOnStartup();
+    await next.recheckSelfDeploys();
+    const last = h.wbCalls.filter((c) => c.method === 'updateTicket').at(-1)?.args[2] as Record<string, unknown>;
+    assert.equal(last['status'], status, `${name}: the outcome is written`);
+    assert.equal(h.runRow(runId)?.['status'], status, name);
+    assert.deepEqual([notices.length, ended], [before + 1, [status]], `${name}: told once`);
+  }
+});
+
+test('BULLPEN-732: a parked ticket Workbench no longer has ends its run', async () => {
+  const blocked = { status: 'blocked', summary: 'Waiting', evidence: {}, blocker_reason: 'waiting', blocker_cause: 'user_input' };
+  let isGone = false;
+  const h = selfHarness({
+    fixture: 'stream-ok.jsonl', result: blocked, selfDeployRecord: recordFor(TICKET_ID),
+    selfDeployViews: [selfDeployView('pending_approval', { workbench_task_id: TICKET_ID }), succeededView(TICKET_ID)],
+    onTicketStateRead: () => {
+      if (isGone) throw new WorkbenchError('no such task', 404);
+      return undefined;
+    },
+  });
+  const runId = await dispatchAndWait(h);
+  isGone = true;
+  await h.sup.recheckSelfDeploys();
+  assert.equal(h.runRow(runId)?.['status'], 'ticket_changed');
+  assert.equal(h.wbCalls.filter((c) => c.method === 'updateTicket').length, 1, 'only the park was written');
 });
 
 test('BULLPEN-711: a parked ticket that waits on Kevin says why the approval wait ended', async () => {

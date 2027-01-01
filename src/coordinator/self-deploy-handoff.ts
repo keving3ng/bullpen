@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { AppConfig } from '../config.js';
+import { WorkbenchError } from '../clients/workbench.js';
 import type { TicketState, WorkbenchClient, WorkbenchQuestionClient } from '../clients/workbench.js';
 import type { SelfDeployStatus } from '../selfdeploy/submit.js';
 import type { EventKind } from '../store/events.js';
@@ -16,6 +17,7 @@ import { coordinatorAgent, selfDeployFileFor } from './paths.js';
 import { approvalWaitReason, evaluateSelfDeploy, readSelfDeployRecord } from './self-deploy-record.js';
 import type { SelfDeployRecord, SelfDeployStep } from './self-deploy-record.js';
 
+const HTTP_NOT_FOUND = 404;
 const BLOCKED_STATUS = 'blocked';
 const USER_INPUT_CAUSE = 'user_input';
 const NO_SELF_DEPLOY_REASON = 'no self-deploy recorded: a bullpen ticket is done only through Keg\'s self-deploy';
@@ -118,15 +120,20 @@ export class SelfDeployHandoff {
     return true;
   }
 
-  async writeFinish(row: AwaitingRow, decision: AwaitingDecision): Promise<DecisionWrite | 'skipped'> {
+  async writeFinish(row: AwaitingRow, decision: AwaitingDecision): Promise<DecisionWrite | 'skipped' | 'unread'> {
     if (decision.kind === 'lost_claim') return { written: decision };
     if (row.self_deploy_parked_at === null) return this.writeDecision(row, decision);
+    const parked = await this.readParked(row);
+    if (parked === 'unread') return 'unread';
+    if (parked === 'gone' || !this.isStillParked(row, parked)) return 'skipped';
+    return this.writeDecision(row, decision, this.endedApprovalWait(row, parked, decision));
+  }
+
+  async readParked(row: AwaitingRow): Promise<TicketState | 'gone' | 'unread'> {
     const found = await readResult(() => this.host.workbench(coordinatorAgent(row.project, row.ticket)).getTicketState(row.ticket));
-    if (!found.read) {
-      this.host.event('error', { project: row.project, ticket: row.ticket, payload: { runId: row.id, message: `could not re-read the parked ticket: ${errorMessage(found.error)}` } });
-      return 'skipped';
-    }
-    return this.isStillParked(row, found.value) ? this.writeDecision(row, decision, this.endedApprovalWait(row, found.value, decision)) : 'skipped';
+    if (found.read) return found.value;
+    this.host.event('error', { project: row.project, ticket: row.ticket, payload: { runId: row.id, message: `could not re-read the parked ticket: ${errorMessage(found.error)}` } });
+    return found.error instanceof WorkbenchError && found.error.status === HTTP_NOT_FOUND ? 'gone' : 'unread';
   }
 
   private endedApprovalWait(row: AwaitingRow, parked: TicketState, decision: AwaitingDecision): OffKevinList | undefined {

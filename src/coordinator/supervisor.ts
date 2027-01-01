@@ -3497,14 +3497,16 @@ export class Supervisor {
     return true;
   }
 
-  private async finishAwaiting(row: AwaitingRow, keg: AwaitingDecision): Promise<void> {
+  private async finishAwaiting(row: AwaitingRow, keg: AwaitingDecision): Promise<'ended' | 'unread'> {
+    if (row.self_deploy_parked_at !== null && (await this.selfDeploys.readParked(row)) === 'unread') return 'unread';
     const context = { project: row.project, ticket: row.ticket };
     const live = keg.kind === 'done' ? await this.live.checkLater(row.project, row.ticket, row.id, keg, this.isSelfDeployProject(row.project)) : keg;
     const checked = heldForUnfiledProposal(this.deps.db, row.id, live);
     const decision: AwaitingDecision = checked.kind === 'done' || checked.kind === 'blocked' || checked.kind === 'lost_claim' ? checked : keg;
+    const write = await this.selfDeploys.writeFinish(row, decision);
+    if (write === 'unread') return 'unread';
     this.deps.liveCheck?.discard(row.id);
     const runContext = { ...context, runId: row.id };
-    const write = await this.selfDeploys.writeFinish(row, decision);
     const written = write === 'skipped' ? decision : write.written;
     const failure = write === 'skipped' ? undefined : write.failure;
     const outcomeEvent = write === 'skipped' ? undefined : outcomeEventFor(written);
@@ -3527,6 +3529,7 @@ export class Supervisor {
     const summary = { runId: row.id, project: row.project, ticket: row.ticket, directiveId: Number(directive?.['directive'] ?? 0), status, server: serverOf({ ...directive }), startedAt: row.started_at };
     this.callOnRunEnd(summary, runContext);
     await this.noteEndVersion(row.project, row.ticket);
+    return 'ended';
   }
 
   private async reconcileEndedRow(row: RunningRow): Promise<void> {

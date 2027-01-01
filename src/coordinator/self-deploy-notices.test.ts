@@ -68,6 +68,7 @@ function setup(options: Options) {
     finish: async (row: AwaitingRow, decision) => {
       finished.push(decision.kind);
       db.prepare("UPDATE runs SET status = ? WHERE id = ?").run(decision.kind, row.id);
+      return 'ended';
     },
     park: async () => true,
     renewClaim: async () => 'ok',
