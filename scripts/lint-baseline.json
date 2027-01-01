@@ -326,9 +326,6 @@
         "ReleaseJob.landedFor": 1,
         "ReleaseJob.revoke": 1
       },
-      "src/release/judge.ts": {
-        "createCloseJudge": 1
-      },
       "src/release/test-memory.ts": {
         "hasTestMemory": 1
       },

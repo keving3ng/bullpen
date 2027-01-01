@@ -22,7 +22,7 @@ import { upsertHold } from '../store/holds.js';
 import { endRelease, insertRelease, markSubmitted } from '../release/store.js';
 import { TICKET_ID, QUEUE_DISPATCH, CLAIM_TOKEN, SECRETS, DONE_RESULT, makeTicket, SELF_DEPLOY_PROJECT_DEPLOY, makeHarness, dispatchAndWait, writes, COORD_USER, waitFor, SELF_CREDENTIAL_ID, OLD_RUN_TICKET, selfDeployView, succeededView, insertSelfDeployRun, selfHarness, blockerOf, PROTECTED_RUN, rawDiff, DOCS_BASE, DOCS_HEAD, finalTicketWrite, PR_URL, PR_DONE_RESULT, pullView, prHarness, patches } from './supervisor-harness.test.js';
 import type { FakeOptions, Harness } from './supervisor-harness.test.js';
-import { SECOND_AGENT_ACTION } from '../second-agent.js';
+import { SECOND_AGENT_ACTION, SECOND_CHECK_ACTION } from '../second-agent.js';
 
 const EDITED = { textEditedBy: 'human', textEditedByAuthenticated: true };
 
@@ -450,20 +450,21 @@ test('BULLPEN-427: a Workbench run with a Proof section waits on its live commit
   assert.match(patch.blocker.resolution.condition?.proof ?? '', /^## Proof\nchange: bbbbbbb/);
 });
 
-test('BULLPEN-427, BULLPEN-583: finished Bullpen work parks on its commit, and goes to review, never done, when it is already live', async () => {
+test('BULLPEN-427, BULLPEN-583: finished Bullpen work parks on its commit, and waits for a second agent, never done, when it is already live', async () => {
   const live = 'c'.repeat(40);
   const mine = 'd'.repeat(40);
   const PLAIN = { owner: 'agent', action: 'ships with next self-deploy' };
-  interface Case { closable?: string[]; tickets?: string[]; shipped?: string[]; extra?: Record<string, unknown>; labels?: string[]; held?: true; onMain?: false; short?: true; state?: string; fixture?: string; expected: 'parked' | 'unproven' | 'review' | 'second agent' | 'plain' }
+  interface Case { closable?: string[]; tickets?: string[]; shipped?: string[]; extra?: Record<string, unknown>; labels?: string[]; held?: true; onMain?: false; short?: true; state?: string; fixture?: string; expected: 'parked' | 'unproven' | 'review' | 'second check' | 'second agent' | 'plain' }
   const cases: Array<[string, Case]> = [
     ['merged, not released yet', { expected: 'parked' }],
     ['BULLPEN-614: the last test run failed', { fixture: 'stream-suite-failed.jsonl', expected: 'unproven' }],
     ['BULLPEN-614: no test run was seen', { fixture: 'stream-read-done.jsonl', expected: 'parked' }],
     ['a security ticket is parked, never closed here', { labels: ['security'], expected: 'parked' }],
-    ['a live release carries it', { tickets: [TICKET_ID], closable: [TICKET_ID], shipped: [mine], expected: 'review' }],
+    ['a live release carries it', { tickets: [TICKET_ID], closable: [TICKET_ID], shipped: [mine], expected: 'second check' }],
+    ['BULLPEN-845: live, and the last test run failed, so no second check can close it', { fixture: 'stream-suite-failed.jsonl', shipped: [mine], expected: 'review' }],
     ['a release that did not go live proves nothing', { tickets: [TICKET_ID], closable: [TICKET_ID], shipped: [mine], state: 'failed', expected: 'parked' }],
-    ['the live release may not close it (untrusted or reverted)', { tickets: [TICKET_ID], closable: [], shipped: [mine], expected: 'review' }],
-    ['the commit is live, and the live release never named the ticket', { shipped: [mine], expected: 'review' }],
+    ['the live release may not close it (untrusted or reverted)', { tickets: [TICKET_ID], closable: [], shipped: [mine], expected: 'second check' }],
+    ['the commit is live, and the live release never named the ticket', { shipped: [mine], expected: 'second check' }],
     ['live, with a label that keeps it with Kevin', { tickets: [TICKET_ID], closable: [TICKET_ID], shipped: [mine], labels: ['security'], expected: 'second agent' }],
     ['live, with a hold label', { tickets: [TICKET_ID], closable: [TICKET_ID], shipped: [mine], labels: ['on-hold'], expected: 'plain' }],
     ['live, on Kevin\'s /hold', { tickets: [TICKET_ID], closable: [TICKET_ID], shipped: [mine], held: true, expected: 'plain' }],
@@ -507,6 +508,12 @@ test('BULLPEN-427, BULLPEN-583: finished Bullpen work parks on its commit, and g
     const patch = finalTicketWrite(h)?.args[2] as { status: string; result?: string; blocker: { cause: string; resolution: Record<string, unknown> } | null };
     if (options.expected === 'review') {
       assert.deepEqual([patch.status, patch.blocker?.cause, patch.blocker?.resolution], ['blocked', 'verification', { owner: 'agent', action: 'Leon reviews' }], name);
+      assert.equal(h.events().some((entry) => entry.payload['secondCheck'] === true), false, name);
+      continue;
+    }
+    if (options.expected === 'second check') {
+      assert.deepEqual([patch.status, patch.blocker?.cause, patch.blocker?.resolution], ['blocked', 'release', { owner: 'agent', action: SECOND_CHECK_ACTION }], `BULLPEN-845: ${name}`);
+      assert.equal(h.events().filter((entry) => entry.kind === 'blocked').at(-1)?.payload['secondCheck'], true, name);
       continue;
     }
     if (options.expected === 'second agent') {

@@ -19,7 +19,7 @@ import type { TurnOrigin } from './turn-context.js';
 import { recordWithdrawnButton } from '../messaging/withdrawn-buttons.js';
 import { placeHold } from '../holds.js';
 import { activeHold } from '../store/holds.js';
-import { SECOND_AGENT_ACTION } from '../second-agent.js';
+import { SECOND_AGENT_ACTION, SECOND_CHECK_ACTION } from '../second-agent.js';
 
 const PROJECTS: ProjectConfig[] = [
   {
@@ -279,10 +279,12 @@ test('planTicketAsk refuses, without throwing, an unmanaged, unreadable or not-b
 });
 
 test('BULLPEN-844: Leon cannot ask Kevin about a ticket that waits for a second agent', async () => {
-  const { db, deps } = setup({ blocker: { cause: 'verification', reason: 'Finished.', resolutionOwner: 'agent', resolutionAction: SECOND_AGENT_ACTION } });
-  const asked = await planTicketAsk(deps, 'BULLPEN-62', 'Close it?', ['Yes', 'No'], undefined, KEVIN);
-  assert.match(asked.ok ? '' : asked.reason, /second agent on the Mac/);
-  assert.equal(openTicketAsks(db, NOW).length, 0);
+  for (const [resolutionAction, said] of [[SECOND_AGENT_ACTION, /second agent on the Mac/], [SECOND_CHECK_ACTION, /second check of the live release/]] as const) {
+    const { db, deps } = setup({ blocker: { cause: 'verification', reason: 'Finished.', resolutionOwner: 'agent', resolutionAction } });
+    const asked = await planTicketAsk(deps, 'BULLPEN-62', 'Close it?', ['Yes', 'No'], undefined, KEVIN);
+    assert.match(asked.ok ? '' : asked.reason, said);
+    assert.equal(openTicketAsks(db, NOW).length, 0, resolutionAction);
+  }
 });
 
 test('the blocker owner must be agent or user', async () => {

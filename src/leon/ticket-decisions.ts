@@ -17,7 +17,7 @@ import { isTypedByKevin } from './turn-context.js';
 import { isGoAhead } from './kevin-words.js';
 import type { TurnOrigin } from './turn-context.js';
 import { closeWithRecord, securityCloseRefusal } from './ticket-close.js';
-import { waitsForSecondAgent } from '../second-agent.js';
+import { waitsForSecondAgent, waitsOnSecondCheck } from '../second-agent.js';
 import type { ClosingStatus } from './ticket-close.js';
 import { isForegroundHandoff } from '../reroute/label.js';
 import { isWithdrawnButton } from '../messaging/withdrawn-buttons.js';
@@ -776,6 +776,7 @@ export async function planTicketAsk(
     return { ok: false, reason: `not sent: ${ticket} is not blocked; ask without the ticket field` };
   }
   if (isForegroundHandoff(state.ticket)) return { ok: false, reason: `not sent: ${ticket} is on Kevin's hand-off list for his laptop agent (list_handoffs), so do not ask him about it` };
+  if (waitsOnSecondCheck(state)) return { ok: false, reason: `not sent: ${ticket} waits for Bullpen's own second check of the live release, so do not ask Kevin about it` };
   if (waitsForSecondAgent(state.blocker)) return { ok: false, reason: `not sent: ${ticket} is finished and waits for a second agent on the Mac to confirm and close it, so do not ask Kevin about it` };
   const inConversation = origin.kind === 'kevin_telegram';
   const waiting = openTicketAsks(deps.db, deps.now()).find((ask) => ask.ticket === ticket);

@@ -1,4 +1,4 @@
-import type { TicketBlocker, WorkbenchTicket } from './clients/workbench.js';
+import type { TicketBlocker, TicketState, WorkbenchTicket } from './clients/workbench.js';
 
 export const SECOND_AGENT_ACTION = 'A second agent on the Mac confirms it is live and reviewed, then closes it with agent_close';
 const SECURITY_LABELS: readonly string[] = ['security', 'security-core'];
@@ -27,4 +27,16 @@ export function secondAgentBlocker(reason: string, now: Date): Record<string, un
 
 export function waitsForSecondAgent(blocker: Pick<TicketBlocker, 'resolutionAction'> | undefined): boolean {
   return blocker?.resolutionAction === SECOND_AGENT_ACTION;
+}
+
+export const SECOND_CHECK_ACTION = 'Bullpen has a second agent check it against the live release';
+const CHECK_EXPIRES_SECONDS = 7 * 24 * 60 * 60;
+
+export function secondCheckBlocker(reason: string, now: Date): Record<string, unknown> {
+  const checkAfter = Math.floor(now.getTime() / MS_PER_SECOND) + CHECK_EXPIRES_SECONDS;
+  return { cause: 'release', reason, check_after: checkAfter, resolution: { owner: 'agent', action: SECOND_CHECK_ACTION } };
+}
+
+export function waitsOnSecondCheck({ ticket, blocker }: Pick<TicketState, 'ticket' | 'blocker'>): boolean {
+  return ticket.status === 'blocked' && blocker?.resolutionAction === SECOND_CHECK_ACTION;
 }

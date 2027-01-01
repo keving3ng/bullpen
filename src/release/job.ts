@@ -34,9 +34,12 @@ import { checkDigest, RELEASE_ACTOR, REVIEWER_FILED_STAGES } from '../scheduler/
 import { appendEvent } from '../store/events.js';
 import type { EventKind } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
-import { handUnconfirmedToReview, sendBackHeld, UNTRUSTED_SKIP } from './close.js';
+import { handUnconfirmedToReview, sendBackHeld, UNTRUSTED_SKIP, waitsOnRelease } from './close.js';
 import type { HeldResult, SettleDeps } from './close.js';
 import { confirmTickets, recheckAtSend } from './confirm.js';
+import { hasDueSecondChecks, runSecondChecks, settleUnconfirmed, unsettledByRelease } from './second-check.js';
+import type { SecondCheckDeps } from './second-check.js';
+import { waitsOnSecondCheck } from '../second-agent.js';
 import type { ConfirmDeps } from './confirm.js';
 import type { CloseJudge } from './judge.js';
 import type { CloseOutcome } from './close.js';
@@ -609,8 +612,10 @@ export class ReleaseJob {
     try {
       await this.retryRevokes();
       const open = openRelease(this.deps.db);
-      if (open === undefined) await this.maybeStart();
-      else await this.followOrGiveUp(open);
+      if (open === undefined) {
+        await this.checkParkedAgain();
+        await this.maybeStart();
+      } else await this.followOrGiveUp(open);
       await this.reportStuck();
     } catch (error) {
       this.event('error', { stage: 'release', message: errorMessage(error) });
@@ -1914,10 +1919,11 @@ export class ReleaseJob {
     const { deps } = this;
     await this.joinShipped(row);
     const outcome: CloseOutcome = { closed: [], skipped: [], failed: [] };
-    const { confirmed, notReached } = await confirmTickets(this.confirmDeps(row), row);
+    const judgement = await confirmTickets(this.confirmDeps(row), row);
+    const { confirmed } = judgement;
     const live = `Bullpen's release ${releaseId} (self-deploy ${selfDeployId}) is live at ${row.head}, but`;
-    await handUnconfirmedToReview(this.settleDeps(row.head), row.closable.filter((id) => !Object.hasOwn(confirmed, id) && !notReached.includes(id)), `${live} no second agent confirmed this ticket is finished, so it was not closed.`, outcome);
-    await handUnconfirmedToReview(this.settleDeps(row.head), notReached, `${live} this ticket was not reached: checking the release ended before a second agent could judge it, so it was not closed.`, outcome);
+    await handUnconfirmedToReview(this.settleDeps(row.head), row.closable.filter((id) => !Object.hasOwn(confirmed, id) && !unsettledByRelease(judgement).includes(id)), `${live} no second agent confirmed this ticket is finished, so it was not closed.`, outcome);
+    await settleUnconfirmed(this.secondCheckDeps(this.confirmDeps(row)), judgement, outcome);
     const closeTriesLeft = row.closeAttempts + 1 < MAX_CLOSE_ATTEMPTS;
     if (outcome.failed.length > 0 && closeTriesLeft) {
       countCloseAttempt(deps.db, row.id);
@@ -1980,13 +1986,25 @@ export class ReleaseJob {
     return { ...this.closeDeps(), liveCommit, now: this.deps.now, isHeld: (id) => activeHold(this.deps.db, id, this.deps.now()) !== undefined };
   }
 
-  private confirmDeps(row: ReleaseRow): ConfirmDeps {
+  private confirmDeps(row?: ReleaseRow): ConfirmDeps {
     const { deps } = this;
+    const release = row === undefined ? {} : { release: row.id };
     return {
       db: deps.db, now: deps.now, judge: deps.judge, workbench: deps.workbench, isTrusted: deps.isTrustedAnchor,
+      waits: row === undefined ? waitsOnSecondCheck : waitsOnRelease,
       mainBundle: () => deps.supervisor.mainBundle(deps.projectName), removeBundle: deps.removeBundle,
-      warn: (ticket, message) => this.event('error', { stage: 'release_confirm', release: row.id, ...(ticket === undefined ? {} : { ticket }), message }),
+      warn: (ticket, message) => this.event('error', { stage: 'release_confirm', ...release, ...(ticket === undefined ? {} : { ticket }), message }),
     };
+  }
+
+  private secondCheckDeps(confirm: ConfirmDeps): SecondCheckDeps {
+    const { deps } = this;
+    return { confirm, workbench: deps.workbench, redactor: deps.redactor, projectId: deps.workbenchProject, recordLiveRelease: deps.recordLiveRelease };
+  }
+
+  private async checkParkedAgain(): Promise<void> {
+    if (!hasDueSecondChecks(this.deps.db, this.deps.now()) || !(await this.deps.autonomyAllowed())) return;
+    await runSecondChecks(this.secondCheckDeps(this.confirmDeps()));
   }
 
   private async reportUnrecorded(row: ReleaseRow, message: string): Promise<void> {

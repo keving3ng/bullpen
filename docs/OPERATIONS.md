@@ -908,16 +908,25 @@ tools (`src/release/judge.ts`) reads each trusted waiting ticket and the diff of
 both fenced as untrusted. It confirms only an exact yes. All of those commits must be live and at least one must be in
 this release. What those commits added must still be in the same file at the release head, and what they removed
 must still be gone, line for line; if not, or if there is no line or file to check, it is not confirmed. Over-long, binary, dotfile, unreadable, failed or timed-out work is not confirmed. Every
-eligible ticket is judged, four at a time, within 5 minutes in all; one left when the time ends goes to Leon, and its
-reason says it was not reached (BULLPEN-729). Never confirmed: a security or held
+eligible ticket is judged, four at a time, within 5 minutes in all (BULLPEN-729). Never confirmed: a security or held
 ticket, a wait Kevin owns, a ticket whose text or labels someone other than its authenticated creator edited last, one
 whose work_type an agent changed, and a ticket Kevin has acted on, named in a message or been asked about in Bullpen (a
 tap that only approves starting it does not count). Just before the record is sent
 those checks run again on fresh ticket state. The confirmed tickets go in the record's `confirmed` field, and Workbench
 applies its own gates and reports what closed; it refuses the field from any identity but `bullpen-release`, and the
-record is then sent without it. Every ticket still waiting and not closed goes to Leon (cause `verification`). A run
-that reports a commit already live goes straight to Leon, because no judge saw it at release time. A ticket on hold (a
-`hold` or `on-hold` label, or `/hold`) stays where it is. If main went live outside the release job, record its commits
+record is then sent without it. A ticket on hold (a
+`hold` or `on-hold` label, or `/hold`) stays where it is.
+
+BULLPEN-845: only the judge's own "not delivered" returns a ticket to Ready, with what is missing as a comment, at most
+twice; the third time it goes to Leon, as does a ticket Kevin has since had a say on. A ticket the judge could not judge (unreachable, unreadable reply, out of time, or work not
+all live), and a run that reports a commit already live, stay blocked with "Bullpen has a second agent check it against
+the live release". The release job judges them again while no release is open, six hours apart, and after five tries
+hands them to Leon; that is never recorded as not confirmed. Work the judge cannot read at all, work whose lines are no longer at
+the release head, tickets it may not close, and an already live run whose last test run failed go to Leon (cause
+`verification`). If Workbench will not take a result five times, Bullpen logs it and stops judging that ticket.
+
+BULLPEN-844: a finished security ticket (or one whose labels cannot be read) is never written done. It is blocked with
+the commit named, waiting for a second agent on the Mac to confirm and close it with `agent_close`. If main went live outside the release job, record its commits
 by hand (`POST /api/live-releases`), or the tickets parked on them stay blocked.
 BULLPEN-201: a live release also takes up a shipped trusted ticket that is blocked (owner agent or Kevin) for one of the
 old per-ticket release reasons: the scope refusal (`This release bundles`, `BULLPEN_SELF_DEPLOY_ALSO`), a self-deploy

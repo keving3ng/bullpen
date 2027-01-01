@@ -39,7 +39,7 @@ import type { UsageRow } from '../usage/usage-rows.js';
 import { FOLLOW_ERROR_LIMIT_MS, FROZEN_RETRY_MS, MAX_CLOSE_ATTEMPTS, MAX_DEFERRED_TRIES, MAX_RECORD_ATTEMPTS, RELEASE_WAIT_LIMIT_MS, SHORT_START_WINDOW_MS, ReleaseJob, SWAP_HOLD_CAP_MS } from './job.js';
 import { readReleaseNow } from './now-store.js';
 import type { ReleaseJobDeps } from './job.js';
-import type { CloseJudge } from './judge.js';
+import type { CloseJudge, Verdict } from './judge.js';
 import { appendEvent } from '../store/events.js';
 import { isReviewerFiled } from '../scheduler/self-start-rule.js';
 import type { DatabaseSync } from 'node:sqlite';
@@ -60,7 +60,7 @@ import { parseAskTap } from '../messaging/ask-buttons.js';
 import type { TurnOrigin } from '../leon/turn-context.js';
 import { createShippedCloseHandler } from './close-on-answer.js';
 import { KEVIN_DECISIONS_ENV } from '../selfdeploy/reviewer.js';
-import { SECOND_AGENT_ACTION } from '../second-agent.js';
+import { SECOND_AGENT_ACTION, SECOND_CHECK_ACTION } from '../second-agent.js';
 
 const START = new Date('2026-12-12T15:00:00Z');
 const HEAD = 'a'.repeat(40);
@@ -188,8 +188,12 @@ function told(sent: readonly string[]): string[] {
   return sent.filter((text) => !text.includes('update is stuck'));
 }
 
+function delivered(commits: ReadonlySet<string>): Verdict {
+  return { kind: 'delivered', commits: [...commits] };
+}
+
 function unsureOf(ticket: string): CloseJudge {
-  return async (request) => (request.ticket === ticket ? undefined : [...request.shipped]);
+  return async (request) => (request.ticket === ticket ? { kind: 'unjudged', why: 'unread' } : delivered(request.shipped));
 }
 
 type RecordedRelease = Omit<Parameters<ReleaseJobDeps['recordLiveRelease']>[0], 'confirmed'> & { confirmed?: ConfirmedTickets };
@@ -325,7 +329,8 @@ function setup(options: Setup = {}) {
           failures[id] = (failures[id] ?? 0) - 1;
           throw new WorkbenchError('workbench is down', 503);
         }
-        tickets[id] = { status: String(patch['status']) };
+        const blocker = patch['blocker'] as { cause: string; reason: string; resolution: { owner: string; action: string } } | null | undefined;
+        tickets[id] = { status: String(patch['status']), ...(blocker ? { blocker: { cause: blocker.cause, reason: blocker.reason, resolutionOwner: blocker.resolution.owner, resolutionAction: blocker.resolution.action } } : {}) };
         return ticket(id, tickets[id]);
       },
       comment: async (id, body, shape) => { comments.push({ id, body, to: shape?.to }); },
@@ -345,7 +350,7 @@ function setup(options: Setup = {}) {
       for (const id of closed) tickets[id] = { status: 'done' };
       return closed;
     },
-    judge: options.judge ?? (async ({ shipped }) => [...shipped]),
+    judge: options.judge ?? (async ({ shipped }) => delivered(shipped)),
     ...(options.landedAt === undefined ? {} : { landedAt: options.landedAt }),
     autonomyAllowed: async () => {
       if (options.paused?.now === true) return false;
@@ -1000,6 +1005,96 @@ test('BULLPEN-844: a shipped security ticket waits for a second agent, not for L
   assert.deepEqual(h.updates.map((update) => update.id), ['BULLPEN-94']);
   assert.deepEqual((h.updates[0]?.patch['blocker'] as { resolution: unknown }).resolution, { owner: 'agent', action: SECOND_AGENT_ACTION });
   assert.equal(h.sent.length, 0);
+});
+
+const PARKED: FakeTicket = { status: 'blocked', blocker: { cause: 'release', reason: 'already live', resolutionOwner: 'agent', resolutionAction: SECOND_CHECK_ACTION } };
+const CHECK_SPACING_MS = 6 * HOUR_MS;
+
+function parkedAlreadyLive(judge: CloseJudge): ReturnType<typeof setup> {
+  const h = setup({ base: HEAD, tickets: { 'BULLPEN-94': PARKED }, judge });
+  h.db.prepare("INSERT INTO self_releases (id, started_at, head, tickets, anchor, closable, untrusted, shipped_commits, state, reason) VALUES ('live', ?, ?, '[]', '', '[]', '[]', '[]', 'succeeded', 'release rel-7')").run(START.toISOString(), HEAD);
+  appendEvent(h.db, new Redactor(), { actor: 'bullpen', kind: 'blocked', ticket: 'BULLPEN-94', payload: { secondCheck: true } });
+  return h;
+}
+
+async function checkTimes(h: ReturnType<typeof setup>, times: number): Promise<void> {
+  for (let check = 0; check < times; check += 1) {
+    await h.beats(1);
+    h.clock.now = new Date(h.clock.now.getTime() + CHECK_SPACING_MS);
+  }
+}
+
+test('BULLPEN-845: a ticket that was already live is closed once a second agent confirms it', async () => {
+  const h = parkedAlreadyLive(async ({ shipped }) => delivered(shipped));
+  await checkTimes(h, 3);
+  assert.deepEqual([confirmedIn(h.records), h.records.length, h.records[0]?.releaseId, h.tickets['BULLPEN-94']?.status], [['BULLPEN-94'], 1, 'rel-7', 'done']);
+});
+
+test('BULLPEN-845: an unfinished ticket is returned with what is missing at most twice, then goes to Leon', async () => {
+  const h = parkedAlreadyLive(async () => ({ kind: 'missing', why: 'no total row' }));
+  const statuses: unknown[] = [];
+  for (let round = 0; round < 3; round += 1) {
+    h.tickets['BULLPEN-94'] = PARKED;
+    appendEvent(h.db, new Redactor(), { actor: 'bullpen', kind: 'blocked', ticket: 'BULLPEN-94', payload: { secondCheck: true } });
+    await checkTimes(h, 2);
+    statuses.push(h.tickets['BULLPEN-94']?.status);
+  }
+  assert.deepEqual(statuses, ['ready', 'ready', 'blocked']);
+  assert.equal(h.comments.filter((comment) => comment.body.includes('no total row')).length, 2);
+  assert.match(h.tickets['BULLPEN-94']?.blocker?.reason ?? '', /still not finished, missing: no total row/);
+});
+
+test('BULLPEN-845: a ticket Kevin came to have a say on while it was judged goes to Leon, never back to ready', async () => {
+  const askKevin = (db: DatabaseSync): void => { appendEvent(db, new Redactor(), { actor: 'leon', kind: 'ask', payload: { question: 'What about BULLPEN-94?' } }); };
+  const judgeWhileAsked = (db: () => DatabaseSync): CloseJudge => async ({ ticket: id, shipped }) => {
+    if (id !== 'BULLPEN-94') return delivered(shipped);
+    askKevin(db());
+    return { kind: 'missing', why: 'no total row' };
+  };
+  const parked: ReturnType<typeof setup> = parkedAlreadyLive(judgeWhileAsked(() => parked.db));
+  const released: ReturnType<typeof setup> = setup({ judge: judgeWhileAsked(() => released.db) });
+  for (const [name, h] of [['parked', parked], ['at release', released]] as const) {
+    await h.beats(3);
+    assert.deepEqual([h.tickets['BULLPEN-94']?.status, h.tickets['BULLPEN-94']?.blocker?.resolutionAction, h.comments.length], ['blocked', 'Leon reviews', 0], name);
+  }
+});
+
+test('BULLPEN-845: a result Workbench will not take is judged five times and then left alone, and no comment is posted before the status', async () => {
+  let calls = 0;
+  const h = parkedAlreadyLive(async () => { calls += 1; return { kind: 'missing', why: 'no total row' }; });
+  h.deps.workbench.updateTicket = async () => { throw new WorkbenchError('refused', 409); };
+  await checkTimes(h, 8);
+  assert.deepEqual([calls, h.comments.length], [5, 0]);
+});
+
+test('BULLPEN-845: an unreachable second agent is retried five times and never recorded as not confirmed', async () => {
+  let calls = 0;
+  const h = parkedAlreadyLive(async () => { calls += 1; return { kind: 'later', why: 'the second agent could not be reached' }; });
+  await h.beats(3);
+  assert.equal(calls, 1, 'tries are spaced out');
+  h.clock.now = new Date(h.clock.now.getTime() + CHECK_SPACING_MS);
+  await checkTimes(h, 7);
+  assert.equal(calls, 5);
+  assert.deepEqual(h.updates.length, 1);
+  assert.equal(h.tickets['BULLPEN-94']?.blocker?.resolutionAction, 'Leon reviews');
+  assert.match(h.tickets['BULLPEN-94']?.blocker?.reason ?? '', /nothing was judged after 5 tries/);
+});
+
+test('BULLPEN-845: at release, a missing part returns the ticket and an unreached one is judged again later', async () => {
+  let reachable = false;
+  const h = setup({
+    judge: async ({ ticket: id, shipped }) => {
+      if (id === 'BULLPEN-95') return { kind: 'missing', why: 'no total row' };
+      return id === 'BULLPEN-127' && !reachable ? { kind: 'later', why: 'unreached' } : delivered(shipped);
+    },
+  });
+  await h.beats(2);
+  assert.deepEqual([h.tickets['BULLPEN-95']?.status, h.tickets['BULLPEN-127']?.blocker?.resolutionAction], ['ready', SECOND_CHECK_ACTION]);
+  reachable = true;
+  h.clock.base = HEAD;
+  h.clock.now = new Date(h.clock.now.getTime() + CHECK_SPACING_MS);
+  await h.beats(1);
+  assert.equal(h.tickets['BULLPEN-127']?.status, 'done');
 });
 
 test('BULLPEN-163 (review 1): a failed release is never retried for the same main commit and Kevin hears once; a new commit ships', async () => {
@@ -2974,7 +3069,7 @@ test('BULLPEN-583: a confirmed ticket is dropped when Kevin holds, is asked abou
     let apply = (): void => undefined;
     const h = setup({
       tickets,
-      judge: async ({ shipped }) => { if (when === 'judging') apply(); return [...shipped]; },
+      judge: async ({ shipped }) => { if (when === 'judging') apply(); return delivered(shipped); },
       beforeSend: () => { if (when === 'sending') apply(); },
       landedAt: async () => { if (when === 'reading') apply(); return LANDED; },
     });
@@ -3000,12 +3095,12 @@ test('BULLPEN-729: all 20 eligible tickets of a release are judged, and one skip
     ...large(),
     judge: async ({ ticket: id, shipped }) => {
       if (id === ids[5]) slow.clock.now = new Date(slow.clock.now.getTime() + HOUR_MS);
-      return id === ids[0] ? undefined : [...shipped];
+      return id === ids[0] ? { kind: 'unjudged', why: 'unread' } : delivered(shipped);
     },
   });
   await slow.beats(3);
   const reasons = new Map(slow.updates.map(({ id, patch }) => [id, JSON.stringify(patch['blocker'])]));
-  const notReached = ids.filter((id) => /this ticket was not reached/.test(reasons.get(id) ?? ''));
+  const notReached = ids.filter((id) => /the second agent could not be reached/.test(reasons.get(id) ?? ''));
   assert.match(reasons.get(ids[0] ?? '') ?? '', /no second agent confirmed this ticket is finished/);
   assert.ok(notReached.includes(ids[19] ?? ''), 'the last ticket is left when the time runs out');
   for (const id of notReached) assert.doesNotMatch(reasons.get(id) ?? '', /no second agent confirmed/, id);

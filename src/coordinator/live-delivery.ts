@@ -57,10 +57,11 @@ function needsWorkbenchRelease(paths: readonly string[]): boolean {
   return needsChecker(paths) || paths.some((path) => path === 'docs/agent-loop.md' || path.startsWith('workbench/'));
 }
 
-function reviewOfLiveWork(decision: BlockedDecision, ticket: WorkbenchTicket, commit: string): Decision {
+function reviewOfLiveWork(decision: BlockedDecision, ticket: WorkbenchTicket, commit: string, hasFailedTests: boolean): Decision {
   const review = { kind: 'blocked', cause: 'verification', alreadyLive: true, ...(decision.retro === undefined ? {} : { retro: decision.retro }) } as const;
   if (isSecurityTicket(ticket)) return { ...review, reason: secondAgentReason(commit), secondAgent: {} };
-  return { ...review, reason: `${commit} was already live when the run ended, so the release job never had a second agent confirm it. Check the ticket is finished before closing it.` };
+  if (hasFailedTests) return { ...review, reason: `${commit} is live, but the last test run of this work failed. Check it before closing the ticket.` };
+  return { ...review, secondCheck: true, reason: `${commit} was already live when the run ended. A second agent checks it against the live release before it closes.` };
 }
 
 function checkTicketOf(ticketId: string, ticket: WorkbenchTicket | undefined): { id: string; title: string; description: string; acceptance: string } {
@@ -118,10 +119,10 @@ export class LiveDelivery {
       const commit = await this.host.fullCommitOnMain(run.project, decision.mergedCommit);
       const ticket = await run.wb.getTicket(run.ticketId);
       if (this.host.isHeldInWorkbench(ticket) || activeHold(this.host.db, run.ticketId, this.host.now()) !== undefined) return decision;
-      if (isShipped(this.host.db, run.ticketId, commit)) return reviewOfLiveWork(decision, ticket, commit);
+      if (isShipped(this.host.db, run.ticketId, commit)) return reviewOfLiveWork(decision, ticket, commit, this.hasFailedTests(run.runId));
       const live = latestLiveRelease(this.host.db)?.head;
       const unreleased = await this.host.changesOnMain(run.project, live, commit);
-      return unreleased.length === 0 ? reviewOfLiveWork(decision, ticket, commit) : { ...decision, mergedCommit: commit, releaseWait: commit };
+      return unreleased.length === 0 ? reviewOfLiveWork(decision, ticket, commit, this.hasFailedTests(run.runId)) : { ...decision, mergedCommit: commit, releaseWait: commit };
     } catch (error) {
       run.record('warn', { runId: run.runId, stage: 'release_wait', message: this.host.redactor.redact(errorMessage(error)) });
       return decision;
@@ -137,8 +138,12 @@ export class LiveDelivery {
 
   async settle(run: LiveRun, decision: Decision): Promise<Decision> {
     const settled = await this.settleWork(run, decision);
-    const failed = readRunFact(this.host.db, run.runId, 'testsFailed');
-    return settled.kind === 'blocked' && failed.known && failed.value ? { ...settled, testsFailed: true } : settled;
+    return settled.kind === 'blocked' && this.hasFailedTests(run.runId) ? { ...settled, testsFailed: true } : settled;
+  }
+
+  private hasFailedTests(runId: string): boolean {
+    const failed = readRunFact(this.host.db, runId, 'testsFailed');
+    return failed.known && Boolean(failed.value);
   }
 
   private async settleWork(run: LiveRun, decision: Decision): Promise<Decision> {

@@ -27,6 +27,7 @@ export interface ReleaseRow {
   notes: ReleaseNotes | undefined;
   reviewedFiles: string[] | undefined;
   review: ReleaseReview | undefined;
+  reason?: string | undefined;
 }
 
 export interface NewRelease {
@@ -85,6 +86,7 @@ function rowOf(raw: Record<string, unknown>): ReleaseRow {
     credentialId: optionalText(raw['credential_id']),
     notes: notesOf(raw['notes']),
     review: reviewOf(raw['review']),
+    reason: optionalText(raw['reason']),
     reviewedFiles: raw['reviewed_files'] === null || raw['reviewed_files'] === undefined ? undefined : idList(raw['reviewed_files']),
   };
 }

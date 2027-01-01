@@ -56,13 +56,16 @@ export type HeldResult = 'sent' | 'not_waiting' | 'untrusted';
 
 export async function sendBackHeld(deps: CloseDeps, ticketId: string, reason: string, rerun = false): Promise<HeldResult> {
   const state = await deps.workbench.getTicketState(ticketId);
-  if (!waitsOnRelease(state)) return 'not_waiting';
+  return waitsOnRelease(state) ? writeBack(deps, state, reason, rerun) : 'not_waiting';
+}
+
+export async function writeBack(deps: CloseDeps, state: TicketState, reason: string, rerun: boolean): Promise<'sent' | 'untrusted'> {
   if (!(await deps.isTrusted(state.ticket))) return 'untrusted';
   const blocker = { cause: HELD_CAUSE, reason: deps.redact(reason), resolution: HELD_RESOLUTION };
   const patch = rerun ? { status: READY, blocker: null } : { status: BLOCKED, blocker };
   const next = rerun ? 'is running it again' : 'handed it to Leon to review';
   const withdrawn = withdrawnBecause(deps, `The release wait no longer needs Kevin: Bullpen ${next}. ${reason}`);
-  await deps.workbench.updateTicket(ticketId, state.ticket.version, { ...patch, ...whenOnKevinsList(state, withdrawn) });
+  await deps.workbench.updateTicket(state.ticket.id, state.ticket.version, { ...patch, ...whenOnKevinsList(state, withdrawn) });
   return 'sent';
 }
 
