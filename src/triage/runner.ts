@@ -326,7 +326,7 @@ export async function runTriage(deps: TriageRunDeps): Promise<TriageRunSummary> 
   await sweepGuarded(deps, gathered.projects);
   const now = deps.now?.() ?? new Date();
   await rerouteGuarded(deps, gathered.projects);
-  const listed = triageCandidates(gathered.projects, triagedTicketIds(deps.db), undefined, undecidedFingerprints(deps.db))
+  const listed = triageCandidates(gathered.triageable, triagedTicketIds(deps.db), undefined, undecidedFingerprints(deps.db))
     .filter((candidate) => activeHold(deps.db, candidate.ticket.id, now) === undefined && !isForegroundHandoff(candidate.ticket) && !isHalfReopened(deps.db, candidate.ticket.id));
   const cutover = listed.length === 0 ? NO_CUTOVER : await deps.authCutover();
   const handled = handledTicketIds(deps.db);

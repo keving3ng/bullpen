@@ -43,6 +43,7 @@ interface Harness {
 
 interface HarnessOptions {
   projects: Record<string, WorkbenchTaskDetail[]>;
+  projectStatus?: Record<string, WorkbenchProject['status']>;
   decide?: (ticketId: string) => TriageQueryResult;
   updateError?: (id: string) => Error | undefined;
   batchSize?: number;
@@ -62,7 +63,7 @@ function harness(options: HarnessOptions): Harness {
   const h: Harness = { db, filed: [], checked: [], recommended: [], prompts: [], updates: [], comments: [], docsAsked: [], deps: undefined as unknown as TriageRunDeps };
   const workbench: TriageRunDeps['workbench'] = {
     async listProjects(): Promise<WorkbenchProject[]> {
-      return Object.keys(options.projects).map((id) => ({ id, name: id, status: 'active' as const }));
+      return Object.keys(options.projects).map((id) => ({ id, name: id, status: options.projectStatus?.[id] ?? 'active' }));
     },
     async listTasks(projectId): Promise<WorkbenchTaskDetail[]> {
       return options.projects[projectId] ?? [];
@@ -142,6 +143,29 @@ test('every Workbench project is triaged, oldest first, and claimed or non-needs
   assert.ok(h.updates.every((update) => update.version === 7 && update.patch['status'] === 'ready'));
   assert.deepEqual(h.comments.map((comment) => comment.id), ['POUR-1', 'INFRA-7', 'POUR-2']);
   assert.deepEqual(h.docsAsked, ['pour', 'infra'], 'docs are read once per project per run');
+});
+
+test('BULLPEN-750: a pass leaves every ticket of a paused or archived project alone, still checks its capability, and triages it once active again', async () => {
+  const fresh = TRIAGE_EVERY_TICKET_SINCE + 60;
+  const projectStatus: Record<string, WorkbenchProject['status']> = { pour: 'paused', bench: 'archived' };
+  const h = harness({
+    projects: {
+      pour: [task('POUR-1', 1, { labels: ['paused-project'] }), task('POUR-2', fresh, { status: 'ready' })],
+      bench: [task('BENCH-1', 2)],
+      infra: [task('INFRA-7', 20)],
+    },
+    projectStatus,
+  });
+  h.deps.capability = { projects: [], isProtected: () => false };
+  assert.deepEqual(await runTriage(h.deps), { triaged: 1, skipped: 0, stuck: 0, stopped: false });
+  assert.equal(h.prompts.length, 1, 'no model run is spent on a paused or archived project');
+  assert.deepEqual(h.updates.map((update) => update.id), ['INFRA-7']);
+  assert.deepEqual(h.comments.map((comment) => comment.id), ['INFRA-7']);
+  assert.deepEqual(h.db.prepare('SELECT ticket FROM capability_verdicts ORDER BY ticket').all().map((row) => row['ticket']), ['BENCH-1', 'INFRA-7', 'POUR-1', 'POUR-2']);
+  projectStatus['pour'] = 'active';
+  await runTriage(h.deps);
+  assert.ok(h.updates.some((update) => update.id === 'POUR-1'), 'a resumed project is triaged again');
+  assert.ok(!h.updates.some((update) => update.id === 'BENCH-1'), 'the archived project is still left alone');
 });
 
 test('BULLPEN-232: a new Ready ticket is triaged once; one left as it is gets no PATCH and no comment (BENCH-344)', async () => {

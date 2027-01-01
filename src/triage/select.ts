@@ -29,19 +29,22 @@ export interface ProjectListingFailure {
 
 export interface GatheredTickets {
   projects: ProjectTickets[];
+  triageable: ProjectTickets[];
   failures: ProjectListingFailure[];
 }
 
 export async function gatherOpenTickets(workbench: TriageListing): Promise<GatheredTickets> {
-  const gathered: GatheredTickets = { projects: [], failures: [] };
-  for (const project of await workbench.listProjects()) {
+  const gathered: Omit<GatheredTickets, 'triageable'> = { projects: [], failures: [] };
+  const listed = await workbench.listProjects();
+  for (const project of listed) {
     try {
       gathered.projects.push({ projectId: project.id, open: await workbench.listTasks(project.id, 'active') });
     } catch (error) {
       gathered.failures.push({ projectId: project.id, error });
     }
   }
-  return gathered;
+  const active = new Set(listed.filter((project) => project.status === 'active').map((project) => project.id));
+  return { ...gathered, triageable: gathered.projects.filter((project) => active.has(project.projectId)) };
 }
 
 const KEVIN_OWNERS: readonly string[] = ['user', 'shared'];

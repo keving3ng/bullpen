@@ -3041,6 +3041,9 @@ to Ready, or blocks it with a question for Kevin when that would mean guessing. 
   `triage` event marks it done). Tickets in any other status (in progress, blocked, review) or under a live claim
   are being handled by someone and are left alone. A Ready ticket she keeps as it is gets no PATCH (no new
   version) and no comment (BENCH-344); the `triage` event is the record.
+- **Paused and archived projects are left alone (BULLPEN-750):** she takes no ticket of a Workbench project that is
+  not active, because Workbench parks those tickets in `needs_spec` and its resume restores only tickets still there.
+  The capability check still covers them. They are candidates again on the first pass after the project resumes.
 - **Dispatch waits for her:** auto-dispatch does not start a new Ready ticket (refusal `awaiting_triage`) until
   Tess has triaged it, for at most an hour after it was created (`TRIAGE_WAIT_SECONDS` in `src/triage/events.ts`),
   so a paused or failing triage never stalls the queue. After that hour it is offered as usual and Tess still
@@ -3056,7 +3059,7 @@ to Ready, or blocks it with a question for Kevin when that would mean guessing. 
   old. Any wider backfill is a new decision for Kevin and a change of this rule, not a one-off run; even then each
   run takes at most `TRIAGE_BATCH_SIZE` tickets, so it can never be swept up in one run.
 - **What she does:** every 30 minutes (job `backlog-triage`, kind `triage`) she takes the oldest
-  candidates (above) across **every** Workbench project (not only managed ones), at most 25
+  candidates (above) across **every** active Workbench project (not only managed ones), at most 25
   per run (`TRIAGE_BATCH_SIZE`). For each ticket one decision:
   - `ready`: status `ready`, `blocker: null`. The normal answer, with the acceptance Tess wrote when the ticket
     had none; the coordinator settles small questions.
