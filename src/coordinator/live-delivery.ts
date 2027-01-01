@@ -59,8 +59,9 @@ function needsWorkbenchRelease(paths: readonly string[]): boolean {
 
 function reviewOfLiveWork(decision: BlockedDecision, ticket: WorkbenchTicket, commit: string, hasFailedTests: boolean): Decision {
   const review = { kind: 'blocked', cause: 'verification', alreadyLive: true, ...(decision.retro === undefined ? {} : { retro: decision.retro }) } as const;
-  if (isSecurityTicket(ticket)) return { ...review, reason: secondAgentReason(commit), secondAgent: {} };
-  if (hasFailedTests) return { ...review, reason: `${commit} is live, but the last test run of this work failed. Check it before closing the ticket.` };
+  const testsWarning = `${commit} is live, but the last test run of this work failed. Check it before closing the ticket.`;
+  if (isSecurityTicket(ticket)) return { ...review, reason: hasFailedTests ? `${secondAgentReason(commit)} ${testsWarning}` : secondAgentReason(commit), secondAgent: {} };
+  if (hasFailedTests) return { ...review, reason: testsWarning };
   return { ...review, secondCheck: true, reason: `${commit} was already live when the run ended. A second agent checks it against the live release before it closes.` };
 }
 

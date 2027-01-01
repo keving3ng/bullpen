@@ -466,6 +466,7 @@ test('BULLPEN-427, BULLPEN-583: finished Bullpen work parks on its commit, and w
     ['the live release may not close it (untrusted or reverted)', { tickets: [TICKET_ID], closable: [], shipped: [mine], expected: 'second check' }],
     ['the commit is live, and the live release never named the ticket', { shipped: [mine], expected: 'second check' }],
     ['live, with a label that keeps it with Kevin', { tickets: [TICKET_ID], closable: [TICKET_ID], shipped: [mine], labels: ['security'], expected: 'second agent' }],
+    ['live security ticket whose last test run failed says so', { fixture: 'stream-suite-failed.jsonl', shipped: [mine], labels: ['security'], expected: 'second agent' }],
     ['live, with a hold label', { tickets: [TICKET_ID], closable: [TICKET_ID], shipped: [mine], labels: ['on-hold'], expected: 'plain' }],
     ['live, on Kevin\'s /hold', { tickets: [TICKET_ID], closable: [TICKET_ID], shipped: [mine], held: true, expected: 'plain' }],
     ['not live, on Kevin\'s /hold', { held: true, expected: 'plain' }],
@@ -518,6 +519,7 @@ test('BULLPEN-427, BULLPEN-583: finished Bullpen work parks on its commit, and w
     }
     if (options.expected === 'second agent') {
       assert.deepEqual([patch.status, patch.blocker?.cause, patch.blocker?.resolution], ['blocked', 'verification', { owner: 'agent', action: SECOND_AGENT_ACTION }], name);
+      assert.equal(/last test run of this work failed/.test((patch.blocker as { reason?: string } | null)?.reason ?? ''), options.fixture === 'stream-suite-failed.jsonl', name);
       continue;
     }
     assert.equal(patch.status, 'blocked', name);
