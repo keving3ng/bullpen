@@ -179,7 +179,8 @@ export function fixedThrough(db: DatabaseSync, record: FindingRecord): string | 
 }
 
 function observe(db: DatabaseSync, id: string, finding: Finding, waitingTickets: ReadonlySet<string>): FindingObservation {
-  const previous = readFinding(db, id);
+  const record = readFinding(db, id);
+  const previous = record === undefined || record.reports === 0 ? undefined : record;
   const evidence = datedEvidence(db, finding.evidence);
   const seen = previous === undefined ? new Set<string>() : seenEvidence(db, id);
   const recurrence = previous !== undefined && evidence.some((item) => !seen.has(`${item.kind}:${item.ref}`));
@@ -188,6 +189,17 @@ function observe(db: DatabaseSync, id: string, finding: Finding, waitingTickets:
   const tickets = evidenceTickets(db, finding.evidence);
   const waiting = tickets.some((ticket) => waitingTickets.has(ticket));
   return { id, finding, previous, next: nextState(previous, regression, waiting), evidence, recurrence, regression, tickets };
+}
+
+export function recordPendingFindings(db: DatabaseSync, plan: LifecyclePlan): void {
+  const insert = db.prepare(
+    'INSERT OR IGNORE INTO audit_findings (id, category, title, state, first_seen, last_seen, last_evidence_at, reports, recurrences, reopens, tickets) '
+      + "VALUES (?, ?, ?, 'new', ?, ?, ?, 0, 0, 0, '')",
+  );
+  for (const { id, finding, previous, evidence } of plan.observations) {
+    if (previous !== undefined) continue;
+    insert.run(id, finding.category, finding.title, plan.observedAt, plan.observedAt, latest(evidence.map((item) => item.at)) ?? null);
+  }
 }
 
 function decideFix(db: DatabaseSync, fix: VerifiedFix, reported: ReadonlySet<string>, coverageComplete: boolean): FixDecision {
@@ -257,7 +269,9 @@ function applyObservation(db: DatabaseSync, plan: LifecyclePlan, docId: string, 
   if (previous === undefined) {
     db.prepare(
       'INSERT INTO audit_findings (id, category, title, state, first_seen, last_seen, last_evidence_at, reports, recurrences, reopens, tickets) '
-        + 'VALUES (?, ?, ?, ?, ?, ?, ?, 1, 0, 0, ?)',
+        + 'VALUES (?, ?, ?, ?, ?, ?, ?, 1, 0, 0, ?) '
+        + 'ON CONFLICT (id) DO UPDATE SET title = excluded.title, state = excluded.state, last_seen = excluded.last_seen, '
+        + 'last_evidence_at = excluded.last_evidence_at, reports = 1, tickets = excluded.tickets',
     ).run(id, finding.category, finding.title, observation.next, plan.observedAt, plan.observedAt, lastEvidenceAt ?? null, tickets);
   } else {
     db.prepare(
@@ -298,7 +312,7 @@ export function applyLifecycle(db: DatabaseSync, plan: LifecyclePlan, docId: str
 
 export function findingCounts(db: DatabaseSync): FindingCounts {
   const counts: FindingCounts = { new: 0, open: 0, waiting: 0, handled: 0, resolved: 0, reopened: 0 };
-  for (const row of db.prepare('SELECT state, COUNT(*) AS n FROM audit_findings GROUP BY state').all()) {
+  for (const row of db.prepare('SELECT state, COUNT(*) AS n FROM audit_findings WHERE reports > 0 GROUP BY state').all()) {
     const state = String(row['state']);
     if ((FINDING_STATES as readonly string[]).includes(state)) counts[state as FindingState] = Number(row['n']);
   }
@@ -389,7 +403,7 @@ export function projectedCounts(db: DatabaseSync, plan: LifecyclePlan): FindingC
 const VIEW_LIMIT = 100;
 
 export function auditFindingsView(db: DatabaseSync, withTitles: boolean): Record<string, unknown> {
-  const findings = listFindings(db, VIEW_LIMIT).map((finding) => {
+  const findings = listFindings(db, VIEW_LIMIT).filter((finding) => finding.reports > 0).map((finding) => {
     const history = findingHistory(db, finding.id);
     const view: Record<string, unknown> = {
       id: finding.id,

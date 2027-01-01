@@ -195,7 +195,7 @@ export function isAuditWeekSettled(db: DatabaseSync, week: string): boolean {
   const row = db
     .prepare(
       "SELECT 1 FROM events WHERE kind = 'audit' AND json_extract(payload, '$.week') = ? "
-        + "AND json_extract(payload, '$.status') IN ('ok', 'gave_up', 'failed') LIMIT 1",
+        + "AND json_extract(payload, '$.status') IN ('ok', 'gave_up') LIMIT 1",
     )
     .get(week);
   return row !== undefined;

@@ -17,7 +17,7 @@ import { appendEvent, listEvents } from '../store/events.js';
 import type { Job } from '../store/jobs.js';
 import { Redactor } from '../store/redact.js';
 import type { PacerDecision } from '../usage/pacer.js';
-import { AUDIT_MAX_TURNS, AUDIT_MCP_SERVER, AUDIT_TOOL_NAMES, createAuditRunner, linkedTicketStates, runAudit } from './agent.js';
+import { AUDIT_MAX_TURNS, AUDIT_MCP_SERVER, AUDIT_TOOL_NAMES, createAuditRunner, knownFindingsNote, linkedTicketStates, runAudit } from './agent.js';
 import type { AuditResult } from './agent.js';
 import { DAILY_AUDIT_SCOPE, WEEKLY_AUDIT_SCOPE } from './phase.js';
 import type { AuditScope, FactoryPhase } from './phase.js';
@@ -393,7 +393,7 @@ interface RunnerSetup {
   clock: { now: Date };
 }
 
-function runnerSetup(decisions: PacerDecision[], result: AuditResult | undefined, phase: FactoryPhase = 'mature'): RunnerSetup {
+function runnerSetup(decisions: PacerDecision[], result: AuditResult | undefined, phase: FactoryPhase = 'mature', failures = 0): RunnerSetup {
   const db = openDatabase(':memory:');
   const admits: RunnerSetup['admits'] = [];
   const audits: { count: number; scopes: AuditScope[] } = { count: 0, scopes: [] };
@@ -415,6 +415,7 @@ function runnerSetup(decisions: PacerDecision[], result: AuditResult | undefined
       audits.count += 1;
       audits.scopes.push(scope);
       usage.tokens = TOKENS_USED;
+      if (audits.count <= failures) throw new Error('audit failed');
       return result;
     },
   });
@@ -852,4 +853,34 @@ test('BULLPEN-265, BULLPEN-833: the audit files a proven lesson once for Kevin, 
   const again = await audit(events);
   assert.equal(again.result, undefined, 'the same lesson is not filed twice');
   assert.match(String(again.prompt), /Known lessons:\n<untrusted source="events">\[\{"lesson_id":1,/);
+});
+
+test('BULLPEN-747: a weekly audit that fails once is retried that week and does not file the same ticket twice', async () => {
+  const h = runnerSetup([], { docId: 'DOC-7', findings: 3, review: true }, 'mature', 1);
+  await assert.rejects(Promise.resolve(h.run(SELF_AUDIT, SAT_0100)), /audit failed/);
+  h.clock.now = SUN_0100;
+  assert.equal(await h.run(SELF_AUDIT_RETRY, SUN_0100), 'ok');
+  assert.equal(latestAuditLine(h.db, MON_0100), 'Weekly review: 3 findings for review (DOC-7)');
+  const s = setup();
+  const capture: Capture = { options: [], tools: [], outputs: new Map() };
+  const wbCalls: WbCall[] = [];
+  const recording = recordingWorkbench(wbCalls);
+  const evidence = [{ kind: 'event' as const, ref: String(s.eventId) }];
+  let saves = 0;
+  const workbench = new Proxy(recording, {
+    get: (target, property: keyof WorkbenchClient) => property === 'createDocument' && (saves += 1) === 1
+      ? async () => Promise.reject(new Error('Workbench down'))
+      : target[property],
+  });
+  const run = (extra: Record<string, unknown>): Promise<AuditResult | undefined> => runAudit({
+    query: scriptedQuery(capture, [['submit_findings', { findings: [{ ...finding(evidence, 'Lost report'), decision: 'none', ...extra }] }]]), db: s.db, redactor: s.redactor,
+    workbench, digest: NO_DIGEST, transcriptsDir: s.transcriptsDir, now: () => new Date(), buildServer: capturingServer(capture),
+  });
+  await assert.rejects(run({}), /Workbench down/);
+  const known = /AF-[0-9a-f]{10}/.exec(knownFindingsNote(s.db))?.[0];
+  assert.ok(known, 'the next audit is told the finding the failed one filed');
+  await run({ finding_id: known, title: 'Lost report, worded differently' });
+  assert.equal(wbCalls.filter((call) => call.method === 'createTicket').length, 1);
+  const content = String((wbCalls.find((call) => call.method === 'createDocument')?.args[0] as Record<string, unknown>)['content']);
+  assert.match(content, /Findings to date: 1 new, 0 open/);
 });

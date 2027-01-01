@@ -16,7 +16,7 @@ import { isAuditWeekSettled, keepEvidencedFindings, MAX_FINDINGS, renderAuditRep
 import type { AuditRecord, AuditStatus, Finding, VerifiedFix } from './report.js';
 import { emptyLedger, runCoverage } from './coverage.js';
 import type { ReadLedger } from './coverage.js';
-import { applyLifecycle, evidenceTickets, fixedThrough, isWaitingStatus, listFindings, planLifecycle, projectedCounts, waitingFindings } from './findings-lifecycle.js';
+import { applyLifecycle, evidenceTickets, fixedThrough, isWaitingStatus, listFindings, planLifecycle, projectedCounts, recordPendingFindings, waitingFindings } from './findings-lifecycle.js';
 import type { AuditWindow } from './findings-lifecycle.js';
 import { collectTestReview, recordCatalog, renderTestReview, sampledTestsNote, testReviewHasNews } from './test-review.js';
 import type { TestReview, TestSources, TestVerdict } from './test-review.js';
@@ -388,6 +388,7 @@ async function fileReport(deps: AuditDeps, session: AuditSession, window: AuditW
   } else if (kept.length === 0 && !settled) {
     return undefined;
   }
+  recordPendingFindings(deps.db, plan);
   const actions = await actOnFindings({ db: deps.db, workbench: deps.workbench, redactor: deps.redactor, projectId: AUDIT_WORKBENCH_PROJECT, listed: session.listed ?? new Set() }, plan.observations);
   for (const observation of plan.observations) {
     const filed = actions.get(observation.id);
