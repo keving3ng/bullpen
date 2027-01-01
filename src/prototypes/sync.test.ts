@@ -8,7 +8,7 @@ import type { CreateTicketInput, WorkbenchTicket } from '../clients/workbench.js
 import type { ProjectConfig } from '../config.js';
 import type { Notice } from '../messaging/notifier.js';
 import { openDatabase } from '../store/db.js';
-import { findPrototype, listUnackedMessages, recordPrototypeChange } from '../store/prototypes.js';
+import { ackPrototypeMessages, findPrototype, listUnackedMessages, queuePrototypeMessage, recordPrototypeChange, setPrototypeBotStatus, setPrototypeState } from '../store/prototypes.js';
 import { Redactor } from '../store/redact.js';
 import { recordTicketSummary } from '../store/ticket-summaries.js';
 import { refuseEditedPrototypeTicket } from './approval.js';
@@ -42,6 +42,7 @@ function setup(db = openDatabase(':memory:'), tickets = new Map<string, Workbenc
   const told: Notice[] = [];
   const projects: ProjectConfig[] = [OWN];
   let clock = new Date('2026-12-08T10:00:00Z');
+  const telegram = { refuses: '' };
   const keg = createKegPrototypesClient({
     baseUrl: 'http://keg',
     agent: 'bullpen',
@@ -53,6 +54,7 @@ function setup(db = openDatabase(':memory:'), tickets = new Map<string, Workbenc
     redactor: new Redactor(),
     now: () => clock,
     notify: async (notice) => {
+      if (telegram.refuses !== '' && notice.text.includes(telegram.refuses)) throw new Error('telegram down');
       told.push(notice);
       return 'sent';
     },
@@ -78,7 +80,8 @@ function setup(db = openDatabase(':memory:'), tickets = new Map<string, Workbenc
     recordTicketSummary(db, { ticket: id, runId: 'r', what, why: undefined, codePrefixes: [], now: new Date() });
   };
   const advance = (minutes: number): void => void (clock = new Date(clock.getTime() + minutes * 60_000));
-  return { db, projects, filed, told, tickets, reads, sync, finish, advance, list: (next: Record<string, unknown>[]) => void (items = next) };
+  const errors = (): string[] => db.prepare("SELECT payload FROM events WHERE actor = 'prototypes' AND kind = 'error' ORDER BY id").all().map((row) => String((JSON.parse(String(row['payload'])) as { message: string }).message));
+  return { db, telegram, errors, projects, filed, told, tickets, reads, sync, finish, advance, list: (next: Record<string, unknown>[]) => void (items = next) };
 }
 
 test('an approved prototype becomes a fixed-shape project with three chained tickets, once (BULLPEN-214)', async () => {
@@ -286,4 +289,56 @@ test('BULLPEN-847: a change asked of a stopped prototype files nothing and says 
   assert.deepEqual(dropped, ['gut-check'], 'a stopped prototype can still be dropped');
   await become('archived');
   assert.equal(findPrototype(app.db, 'gut-check')?.state, 'dropped');
+});
+
+test('BULLPEN-848: news a released bot never collected reaches Kevin through Leon once; collected news and open questions do not', async () => {
+  for (const state of ['active', 'dropped', 'released'] as const) {
+    const app = setup();
+    app.list([record('gut-check')]);
+    await app.sync();
+    setPrototypeBotStatus(app.db, 'gut-check', 'connected');
+    queuePrototypeMessage(app.db, 'gut-check', 'gut-check: collected', new Date());
+    ackPrototypeMessages(app.db, listUnackedMessages(app.db, 'gut-check', 1).map(({ id }) => id), new Date());
+    app.finish('P-1', 'It will log meals');
+    await app.sync();
+    queuePrototypeMessage(app.db, 'gut-check', 'Filed it.', new Date());
+    queuePrototypeMessage(app.db, 'gut-check', 'File this? (yes or no)', new Date(), [{ label: 'Yes', reply: 'yes' }]);
+    assert.deepEqual(app.told, [], `${state}: the connected bot still has it`);
+    setPrototypeBotStatus(app.db, 'gut-check', 'released');
+    setPrototypeState(app.db, 'gut-check', state);
+    app.list([]);
+    app.telegram.refuses = 'the plan is ready';
+    await app.sync();
+    assert.deepEqual([app.told.map(({ text }) => text), app.errors().length], [['gut-check: Filed it.'], 1], `${state}: a failed send is logged and holds back nothing else`);
+    app.telegram.refuses = '';
+    await app.sync();
+    await app.sync();
+    assert.deepEqual(app.told.slice(1).map(({ kind, text }) => [kind, text]), [['prototype_news', 'gut-check: the plan is ready. It will log meals. Building the first version now.']], state);
+  }
+});
+
+test('BULLPEN-848: an unreadable first ticket is logged and holds back neither a finished change nor a stall notice', async () => {
+  const app = setup();
+  app.list([record('gut-check')]);
+  await app.sync();
+  app.tickets.delete('P-1');
+  const edited = app.tickets.get('P-2') as WorkbenchTicket;
+  edited.description = `${edited.description}\nalso add a login`;
+  app.tickets.set('P-9', { id: 'P-9', status: 'ready' } as WorkbenchTicket);
+  recordPrototypeChange(app.db, 'P-9', 'gut-check', new Date());
+  app.finish('P-9', 'Lunch has a chart');
+  await app.sync();
+  assert.deepEqual(app.told.map(({ text }) => [text.includes('Lunch has a chart'), text.includes('was edited')]), [[true, false], [false, true]]);
+  assert.deepEqual(app.errors().map((message) => message.startsWith('P-1: ')), [true], 'the failure names its ticket, once a pass');
+});
+
+test('BULLPEN-848: an unreadable step of an earlier brief is named in the notice about the steps still open', async () => {
+  const app = setup();
+  app.list([record('gut-check')]);
+  await app.sync();
+  app.tickets.delete('P-1');
+  const other = { ...BRIEF, effort: '2 tickets' };
+  app.list([record('gut-check', { brief: other, brief_hash: briefHash(other) })]);
+  await app.sync();
+  assert.deepEqual(app.told.map(({ text }) => [text.includes('(P-2, P-3)'), text.includes('could not read P-1')]), [[true, true]]);
 });

@@ -7,7 +7,7 @@ import type { WorkbenchProjectSaver } from '../clients/workbench-projects.js';
 import type { ProjectConfig } from '../config.js';
 import { appendEvent } from '../store/events.js';
 import {
-  adoptLegacyPrototypeTickets, findFinishedPrototypeTicket, findPrototype, forgetFinishedPrototypeTicket, listOtherBriefTickets, listPrototypeChanges, listPrototypeTickets,
+  adoptLegacyPrototypeTickets, findFinishedPrototypeTicket, findPrototype, forgetFinishedPrototypeTicket, listOtherBriefTickets, listPrototypeChanges, listPrototypeTickets, listStrandedMessages,
   recordFinishedPrototypeTicket, recordPrototypeTicket, recordTold, savePrototype, setPrototypeBotStatus, setPrototypeState, wasTold,
 } from '../store/prototypes.js';
 import type { PrototypeStep } from '../store/prototypes.js';
@@ -16,7 +16,7 @@ import { ticketSummary } from '../store/ticket-summaries.js';
 import { ticketFingerprint } from '../triage/approval.js';
 import { refuseEditedPrototypeTicket } from './approval.js';
 import { automaticRuns } from './budget.js';
-import { deliverPrototypeNews } from './deliver.js';
+import { deliverPrototypeNews, deliverStrandedMessage } from './deliver.js';
 import type { DeliverDeps } from './deliver.js';
 import { prototypeProject } from './project.js';
 import { PROTOTYPE_LABEL, PROTOTYPE_PRIORITY } from './replies.js';
@@ -41,10 +41,24 @@ function log(deps: PrototypeSyncDeps, kind: 'warn' | 'error', message: string, n
   appendEvent(deps.db, deps.redactor, { actor: ACTOR, kind, payload: { stage: 'prototype_sync', prototype: name ?? null, message } });
 }
 
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
 async function tellOnce(deps: PrototypeSyncDeps, name: string, key: string, text: string): Promise<void> {
   if (wasTold(deps.db, key)) return;
   await deliverPrototypeNews(deps, name, text, key);
   recordTold(deps.db, key, deps.now());
+}
+
+async function deliverStranded(deps: PrototypeSyncDeps): Promise<void> {
+  for (const message of listStrandedMessages(deps.db)) {
+    try {
+      await deliverStrandedMessage(deps, message);
+    } catch (error) {
+      log(deps, 'error', `message ${message.id} of a released bot was not sent: ${errorText(error)}`, message.name);
+    }
+  }
 }
 
 function removeProject(deps: PrototypeSyncDeps, name: string): void {
@@ -119,39 +133,54 @@ function stageText(record: PrototypeRecord, step: PrototypeStep, what: string): 
   return `${record.name} is ready: ${record.url}\n${what}.\nReply with changes, or say keep or drop. Don't put anything private in it.`;
 }
 
-async function announceProgress(deps: PrototypeSyncDeps, record: PrototypeRecord): Promise<void> {
-  const stages = listPrototypeTickets(deps.db, record.name, record.brief_hash).map((entry) => ({ ...entry, key: `stage:${entry.ticket}` }));
-  const changes = listPrototypeChanges(deps.db, record.name).map((ticket) => ({ ticket, step: undefined, key: `change:${ticket}` }));
-  for (const { ticket, step, key } of [...stages, ...changes]) {
-    if (wasTold(deps.db, key)) continue;
-    if ((await readPrototypeTicket(deps, ticket)).status !== DONE_STATUS) continue;
-    if ((step === 'build' || step === 'smoke') && record.health?.ok !== true) continue;
-    const what = ticketSummary(deps.db, ticket)?.what ?? 'Done';
-    const text = step === undefined ? `${record.name}: ${what}. Try it: ${record.url}` : stageText(record, step, what);
-    await tellOnce(deps, record.name, key, text);
+async function eachTicket<T extends { ticket: string }>(deps: PrototypeSyncDeps, name: string, failed: Set<string>, entries: readonly T[], act: (entry: T) => Promise<void>): Promise<void> {
+  for (const entry of entries) {
+    if (failed.has(entry.ticket)) continue;
+    try {
+      await act(entry);
+    } catch (error) {
+      failed.add(entry.ticket);
+      log(deps, 'error', `${entry.ticket}: ${errorText(error)}`, name);
+    }
   }
 }
 
-async function announceStall(deps: PrototypeSyncDeps, record: PrototypeRecord, project: ProjectConfig): Promise<void> {
+async function announceProgress(deps: PrototypeSyncDeps, record: PrototypeRecord, failed: Set<string>): Promise<void> {
+  const stages = listPrototypeTickets(deps.db, record.name, record.brief_hash).map((entry) => ({ ...entry, key: `stage:${entry.ticket}` }));
+  const changes = listPrototypeChanges(deps.db, record.name).map((ticket) => ({ ticket, step: undefined, key: `change:${ticket}` }));
+  await eachTicket(deps, record.name, failed, [...stages, ...changes], async ({ ticket, step, key }) => {
+    if (wasTold(deps.db, key)) return;
+    if ((await readPrototypeTicket(deps, ticket)).status !== DONE_STATUS) return;
+    if ((step === 'build' || step === 'smoke') && record.health?.ok !== true) return;
+    const what = ticketSummary(deps.db, ticket)?.what ?? 'Done';
+    const text = step === undefined ? `${record.name}: ${what}. Try it: ${record.url}` : stageText(record, step, what);
+    await tellOnce(deps, record.name, key, text);
+  });
+}
+
+async function announceStall(deps: PrototypeSyncDeps, record: PrototypeRecord, project: ProjectConfig, failed: Set<string>): Promise<void> {
   const superseded: string[] = [];
-  for (const ticket of listOtherBriefTickets(deps.db, record.name, record.brief_hash)) {
+  const earlier = listOtherBriefTickets(deps.db, record.name, record.brief_hash).map((ticket) => ({ ticket }));
+  await eachTicket(deps, record.name, failed, earlier, async ({ ticket }) => {
     if ((await readPrototypeTicket(deps, ticket)).status === 'ready') superseded.push(ticket);
-  }
+  });
   if (superseded.length > 0) {
-    await tellOnce(deps, record.name, `superseded:${record.name}:${record.brief_hash}`, `${record.name}: the brief changed, so I will not start ${superseded.length} open steps from the earlier brief by myself (${superseded.join(', ')}). Cancel them, or tell me to start them.`);
+    const unread = earlier.map(({ ticket }) => ticket).filter((ticket) => failed.has(ticket));
+    const unreadNote = unread.length === 0 ? '' : ` I could not read ${unread.join(', ')}, so check that too.`;
+    await tellOnce(deps, record.name, `superseded:${record.name}:${record.brief_hash}`, `${record.name}: the brief changed, so I will not start ${superseded.length} open steps from the earlier brief by myself (${superseded.join(', ')}). Cancel them, or tell me to start them.${unreadNote}`);
   }
   const changes = listPrototypeChanges(deps.db, record.name);
   const { used, allowed } = automaticRuns(deps.db, project.name, record.name);
-  for (const { ticket } of listPrototypeTickets(deps.db, record.name, record.brief_hash)) {
+  await eachTicket(deps, record.name, failed, listPrototypeTickets(deps.db, record.name, record.brief_hash), async ({ ticket }) => {
     const read = await readPrototypeTicket(deps, ticket);
-    if (read.finished || read.status !== 'ready') continue;
+    if (read.finished || read.status !== 'ready') return;
     const current = read.ticket;
     if (refuseEditedPrototypeTicket(deps.db, current) !== undefined) {
       await tellOnce(deps, record.name, `edited:${ticket}`, `${record.name}: one of its first steps was edited, so I will not start it by myself. Tell me to start it if the edit is fine.`);
     } else if (used >= allowed) {
       await tellOnce(deps, record.name, `budget:${record.name}:${changes.length}`, `${record.name}: I used the runs I may start by myself and it is not finished. Ask for a change or tell me to continue.`);
     }
-  }
+  });
 }
 
 async function applyActive(deps: PrototypeSyncDeps, record: PrototypeRecord, own: readonly ProjectConfig[]): Promise<void> {
@@ -166,8 +195,9 @@ async function applyActive(deps: PrototypeSyncDeps, record: PrototypeRecord, own
   savePrototype(deps.db, { name: record.name, workbenchProject: built.project.workbenchProject, state: 'active', briefHash: record.brief_hash }, deps.now());
   addProject(deps, built.project);
   await fileFirstTickets(deps, record, built.project);
-  await announceProgress(deps, record);
-  await announceStall(deps, record, built.project);
+  const failed = new Set<string>();
+  await announceProgress(deps, record, failed);
+  await announceStall(deps, record, built.project, failed);
 }
 
 async function applyRecord(deps: PrototypeSyncDeps, record: PrototypeRecord, own: readonly ProjectConfig[]): Promise<void> {
@@ -183,12 +213,13 @@ async function applyRecord(deps: PrototypeSyncDeps, record: PrototypeRecord, own
 }
 
 export async function syncPrototypes(deps: PrototypeSyncDeps): Promise<void> {
+  await deliverStranded(deps);
   let list: Awaited<ReturnType<KegPrototypesClient['list']>>;
   try {
     list = await deps.keg.list();
   } catch (error) {
     if (error instanceof KegError && error.status === HTTP_NOT_FOUND) return;
-    log(deps, 'warn', error instanceof Error ? error.message : String(error));
+    log(deps, 'warn', errorText(error));
     return;
   }
   if (list.invalid > 0) log(deps, 'warn', `${list.invalid} prototype records did not fit the contract`);
@@ -197,7 +228,7 @@ export async function syncPrototypes(deps: PrototypeSyncDeps): Promise<void> {
     try {
       await applyRecord(deps, record, own);
     } catch (error) {
-      log(deps, 'error', error instanceof Error ? error.message : String(error), record.name);
+      log(deps, 'error', errorText(error), record.name);
     }
   }
 }

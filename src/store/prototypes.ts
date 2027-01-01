@@ -75,6 +75,18 @@ export function listUnackedMessages(db: DatabaseSync, name: string, limit: numbe
     .map(toMessage);
 }
 
+export interface StrandedMessage {
+  id: string;
+  name: string;
+  text: string;
+}
+
+export function listStrandedMessages(db: DatabaseSync): StrandedMessage[] {
+  return db.prepare(`SELECT m.id, m.name, m.text FROM prototype_messages m JOIN prototypes p ON p.name = m.name
+    WHERE p.bot_status = 'released' AND m.acked_at IS NULL AND m.buttons IS NULL ORDER BY m.id`).all()
+    .map((row) => ({ id: String(row['id']), name: String(row['name']), text: String(row['text']) }));
+}
+
 export function newestPrototypeMessage(db: DatabaseSync, name: string): PrototypeMessage | undefined {
   const row = db.prepare('SELECT id, text, buttons FROM prototype_messages WHERE name = ? ORDER BY id DESC LIMIT 1').get(name);
   return row === undefined ? undefined : toMessage(row);
