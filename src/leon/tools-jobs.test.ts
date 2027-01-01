@@ -11,7 +11,7 @@ import { createPromptRunner } from '../scheduler/prompt-runner.js';
 import { Scheduler } from '../scheduler/scheduler.js';
 import { openDatabase } from '../store/db.js';
 import { listEvents } from '../store/events.js';
-import { insertJob, listJobs, seedBuiltinJobs } from '../store/jobs.js';
+import { insertJob, listJobs, seedBuiltinJobs, syncChatgptJob } from '../store/jobs.js';
 import { realFsOps } from '../fs-ops.js';
 import { Redactor } from '../store/redact.js';
 import { LeonTurnError } from './agent.js';
@@ -318,6 +318,15 @@ test('create_job refuses the reserved built-in job names', async () => {
     assert.match(result.text, /reserved built-in job name/, name);
   }
   assert.equal(listJobs(h.db, false).length, 0);
+});
+
+test('BULLPEN-753: create_job refuses the ChatGPT job name while ChatGPT is off, so the built-in job is added once it is configured', async () => {
+  const h = harness();
+  syncChatgptJob(h.db, false);
+  const result = await call(h, 'create_job', { ...VALID_JOB, name: 'chatgpt-leftover' });
+  syncChatgptJob(h.db, true);
+  assert.deepEqual(listJobs(h.db, true).map((job) => [job.name, job.kind]), [['chatgpt-leftover', 'chatgpt']]);
+  assert.match(result.text, /^refused: chatgpt-leftover is a reserved built-in job name/);
 });
 
 test('create_job: a one-off in the future is proposed with an Approve button; one in the past is refused', async () => {

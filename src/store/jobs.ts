@@ -149,7 +149,7 @@ export function syncHousekeepingJobs(db: DatabaseSync, tasks: ReadonlyArray<{ na
 }
 
 export function isReservedJobName(name: string): boolean {
-  return name === BLOG_JOB_NAME || name === SELF_AUDIT_WEEKLY_JOB || name === SHADOW_JUDGE_JOB || name.startsWith(HOUSEKEEPING_JOB_PREFIX) || SEED_JOBS.some((seed) => seed.name === name);
+  return name === BLOG_JOB_NAME || name === CHATGPT_JOB_NAME || name === SELF_AUDIT_WEEKLY_JOB || name === SHADOW_JUDGE_JOB || name.startsWith(HOUSEKEEPING_JOB_PREFIX) || SEED_JOBS.some((seed) => seed.name === name);
 }
 
 export function syncBlogJob(db: DatabaseSync, schedule: string | undefined): void {
