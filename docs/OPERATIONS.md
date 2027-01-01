@@ -1090,8 +1090,9 @@ one, and offers to stop the active runs instead of waiting for them (`src/releas
   other script by its name and arguments (`deploy`, `publish`, `rollback`, `release`, `migrat`). A command that Claude
   Code moved to the background still counts as running. A deploy behind another name (`./ship.sh`) is not recognised: it
   shows as "not known to be safe" while its command runs, and not after;
-- once its release was tried, or Bullpen restarted, the request waits like `/ship` and an old list can no longer be
-  confirmed: an old confirm line stops nothing and is answered with "Nothing is waiting for your confirmation";
+- a restart keeps the urgent request, the list and what was confirmed (BULLPEN-749); a saved list none of whose runs is
+  still active is replaced with a new one. Once its release was tried, the request waits like `/ship` and an old list can
+  no longer be confirmed: an old confirm line stops nothing and is answered with "Nothing is waiting for your confirmation";
 - the release is the ordinary one: tests, the reviewer, Keg's checks, its backup and its tap.
 
 Known limits of that check. In the first five, the run shows as "not known to be safe" while the command runs, and as
@@ -2359,7 +2360,7 @@ Seeded at every start (`INSERT OR IGNORE`; only the heartbeat schedule is refres
 | `overnight-kickoff` | `overnight_kickoff` | `daily 23:00` | Heartbeat that always wakes Leon |
 | `secret-rotation` | `rotation` | `daily 03:30` | See "Secret age and rotation" |
 | `self-audit` | `audit` | `days sat 01:00` | See "Self-audit" |
-| `self-audit-retry` | `audit` | `days sun,mon 01:00` | Retries a self-audit the pacer deferred (see "Self-audit") |
+| `self-audit-retry` | `audit` | `days sun,mon 01:00` | Retries a self-audit the pacer deferred or that failed (see "Self-audit") |
 | `weekly-patterns-report` | `report` | `every 60m` | See "Weekly reports" |
 | `weekly-token-report` | `report` | `every 60m` | See "Weekly reports" |
 | `weekly-complexity-report` | `report` | `every 60m` | See "Weekly reports" |
@@ -2986,7 +2987,8 @@ a finding in category `security`, or a newly proven lesson sends it to Kevin's r
   logs an `audit` event (`status: deferred`) and `self-audit-retry` tries again Sunday and Monday 01:00.
   The Monday try skips the weekly pace line (BULLPEN-589), so a week that runs ahead of pace does not drop the
   review; the pause, the hard ceiling and the five-hour limits still apply. A denial on Monday gives up for the week: an `audit` event (`status: gave_up`) and, as
-  on every denied try, `job_skipped` with the pacer's reason. Once a week's audit is `ok` or `failed`, the retries do nothing.
+  on every denied try, `job_skipped` with the pacer's reason. Once a week's audit is `ok` or has given up, the retries do nothing. A `failed` audit is retried on the remaining days, and its
+  findings are remembered so the retry does not file their tickets again (BULLPEN-747).
 - The weekly digest shows `Weekly review: <n> findings for review (<doc id>)` (or `<n> findings, no decision needed`) for a document filed in the last 7 days.
 
 ## Lessons (BULLPEN-265)

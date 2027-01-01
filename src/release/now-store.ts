@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
+import { errorMessage } from '../errors.js';
 
 export interface ReleaseNowRequest {
   requestedAt: string;
@@ -16,19 +17,21 @@ const URGENT_STATE = z.object({ listed: z.array(STOP_CANDIDATE).optional(), conf
 
 export type UrgentState = z.output<typeof URGENT_STATE>;
 
-function urgentStateOf(stored: unknown): UrgentState | undefined {
-  if (typeof stored !== 'string') return undefined;
-  const parsed = URGENT_STATE.safeParse(parsedJson(stored));
-  return parsed.success ? parsed.data : { confirmed: [] };
-}
-
-function parsedJson(text: string): unknown {
+function parseJson(text: string, ctx: z.RefinementCtx): unknown {
   try {
     return JSON.parse(text);
   } catch (error) {
-    if (error instanceof SyntaxError) return undefined;
-    throw error;
+    ctx.addIssue({ code: 'custom', message: `saved urgent state is not JSON: ${errorMessage(error)}` });
+    return z.NEVER;
   }
+}
+
+const SAVED_URGENT = z.string().transform(parseJson).pipe(URGENT_STATE);
+
+function urgentStateOf(stored: unknown): UrgentState | undefined {
+  if (typeof stored !== 'string') return undefined;
+  const parsed = SAVED_URGENT.safeParse(stored);
+  return parsed.success ? parsed.data : { confirmed: [] };
 }
 
 export function readReleaseNow(db: DatabaseSync): ReleaseNowRequest | undefined {

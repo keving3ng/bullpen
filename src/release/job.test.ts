@@ -3523,3 +3523,18 @@ test('BULLPEN-751: a release superseded while Bullpen follows it is tried again 
   await h.beats(2);
   assert.equal(h.runs.length, 2);
 });
+
+test('BULLPEN-749: a shutdown during a release tested beside runs keeps the urgent request', async () => {
+  const options: Setup = { activeRuns: [runningAs(RUN_1, 'T-1')], beside: true };
+  const h = setup(options);
+  await h.job.tick();
+  await until(() => h.stages().includes('release_waiting'), 'the tested release waits for the run');
+  await h.job.requestNow(URGENT);
+  await until(() => h.sent.some((text) => text.includes('/ship confirm')), 'the runs are listed');
+  h.job.refuseSubmits();
+  options.activeRuns = [runningAs(RUN_2, 'T-2')];
+  const restarted = await restart(h);
+  await restarted.tick();
+  await until(() => h.sent.some((text) => text.includes(`/ship confirm run-${RUN_2}`)), 'a new list follows the restart');
+  await restarted.stop();
+});

@@ -974,7 +974,7 @@ export class ReleaseJob {
       .finally(() => {
         this.busy = undefined;
         this.beside = false;
-        if (this.urgentStop?.hasListed() === true) this.clearUrgent();
+        if (this.urgentStop?.hasListed() === true && !this.closing && !this.abort.signal.aborted) this.clearUrgent();
         this.afterRelease();
       });
     this.endWait();
