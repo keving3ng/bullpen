@@ -21,7 +21,7 @@ import type { PrDelivery, PrRun } from './pr-delivery.js';
 import { insertPrWatch, listPrWatches, waitsOnPull } from './pr-watch.js';
 import { readRunFact, saveRunFact } from './run-facts.js';
 import type { RunFactName } from './run-facts.js';
-import { heldForUnfiledProposal } from './unfiled-proposal.js';
+import { heldDoneWork, heldForUnfiledProposal } from './unfiled-proposal.js';
 import type { GitRunner } from './worktree.js';
 
 const MAIN_REF = 'refs/heads/main';
@@ -194,7 +194,8 @@ function unfiledProposal(host: ResumeDeliveryHost, run: ResumedRun, delivered: D
   const seen = host.db.prepare("SELECT 1 FROM events WHERE kind = 'proposal' AND json_extract(payload, '$.runId') = ?").get(run.runId);
   if (seen !== undefined) return undefined;
   const commit = delivered.result.evidence.commit ?? 'unknown';
-  return { kind: 'blocked', reason: `Bullpen restarted before it filed ${delivered.result.proposal.path} in Workbench. The work (commit ${commit}) was delivered and was not run again; file that document by hand, then close this ticket` };
+  const reason = `Bullpen restarted before it filed ${delivered.result.proposal.path} in Workbench. The work (commit ${commit}) was delivered and was not run again; file that document by hand, then close this ticket`;
+  return heldDoneWork(host.db, run.runId, delivered, reason);
 }
 
 export async function continueDelivery(host: ResumeDeliveryHost, run: ResumedRun, delivered: Decision): Promise<Continuation> {

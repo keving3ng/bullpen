@@ -35,7 +35,7 @@ import { appendEvent } from '../store/events.js';
 import type { EventKind } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
 import { handUnconfirmedToReview, sendBackHeld, UNTRUSTED_SKIP, waitsOnRelease } from './close.js';
-import { testsFailedInLastRun } from '../coordinator/run-facts.js';
+import { lastTestResult } from '../coordinator/run-facts.js';
 import type { HeldResult, SettleDeps } from './close.js';
 import { confirmTickets, recheckAtSend } from './confirm.js';
 import { hasDueSecondChecks, runSecondChecks, settleUnconfirmed, unsettledByRelease } from './second-check.js';
@@ -2039,7 +2039,7 @@ export class ReleaseJob {
   }
 
   private settleDeps(liveCommit: string): SettleDeps {
-    return { ...this.closeDeps(), liveCommit, now: this.deps.now, isHeld: (id) => activeHold(this.deps.db, id, this.deps.now()) !== undefined, hasFailedTests: (id) => testsFailedInLastRun(this.deps.db, id) };
+    return { ...this.closeDeps(), liveCommit, now: this.deps.now, isHeld: (id) => activeHold(this.deps.db, id, this.deps.now()) !== undefined, lastTestResult: (id) => lastTestResult(this.deps.db, id) };
   }
 
   private confirmDeps(row?: ReleaseRow): ConfirmDeps {

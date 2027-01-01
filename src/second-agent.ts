@@ -15,7 +15,8 @@ export function isSecurityTicket(ticket: Pick<WorkbenchTicket, 'labels' | 'label
   return ticket.labels.some(isSecurityLabel);
 }
 
-const FAILED_TESTS_WARNING = 'The last test run of this work failed. Check it before closing the ticket.';
+export const FAILED_TESTS_WARNING = 'The last test run of this work failed. Check it before closing the ticket.';
+export const UNREADABLE_TESTS_WARNING = 'Bullpen could not read the saved test result of this work. Check it before closing the ticket.';
 
 export function secondAgentReason(commit: string | undefined, hasFailedTests: boolean): string {
   const named = commit === undefined ? '' : ` at commit ${commit}`;

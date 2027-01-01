@@ -20,10 +20,11 @@ import { HUMAN_ONLY_REASON, WORKBENCH_HOLD_REASON } from '../dispatch-authority.
 import { placeHold } from '../holds.js';
 import { upsertHold } from '../store/holds.js';
 import { endRelease, insertRelease, markSubmitted } from '../release/store.js';
-import { TICKET_ID, QUEUE_DISPATCH, CLAIM_TOKEN, SECRETS, DONE_RESULT, makeTicket, SELF_DEPLOY_PROJECT_DEPLOY, makeHarness, dispatchAndWait, writes, COORD_USER, waitFor, SELF_CREDENTIAL_ID, OLD_RUN_TICKET, selfDeployView, succeededView, insertSelfDeployRun, selfHarness, blockerOf, PROTECTED_RUN, rawDiff, DOCS_BASE, DOCS_HEAD, finalTicketWrite, PR_URL, PR_DONE_RESULT, pullView, prHarness, patches } from './supervisor-harness.test.js';
+import { TICKET_ID, QUEUE_DISPATCH, CLAIM_TOKEN, SECRETS, DONE_RESULT, makeTicket, SELF_DEPLOY_PROJECT_DEPLOY, makeHarness, dispatchAndWait, writes, COORD_USER, waitFor, SELF_CREDENTIAL_ID, OLD_RUN_TICKET, selfDeployView, succeededView, insertSelfDeployRun, selfHarness, blockerOf, PROTECTED_RUN, rawDiff, DOCS_BASE, DOCS_HEAD, finalTicketWrite, PR_URL, PR_DONE_RESULT, pullView, prHarness, patches, PROPOSAL } from './supervisor-harness.test.js';
 import type { FakeOptions, Harness } from './supervisor-harness.test.js';
 import { SECOND_AGENT_ACTION, SECOND_CHECK_ACTION } from '../second-agent.js';
-import { asHeldBy } from './finalize.js';
+import { asHeldBy, ticketHolds } from './finalize.js';
+import type { Decision } from './finalize.js';
 import { CoordinatorResult } from './result.js';
 
 const EDITED = { textEditedBy: 'human', textEditedByAuthenticated: true };
@@ -559,6 +560,21 @@ test('BULLPEN-844: a security ticket whose run ended done after a failed test ru
   const parked = { ticket: { ...makeTicket(), status: 'blocked' }, blocker: { cause: 'verification', reason: patch.blocker.reason, resolutionOwner: 'agent', resolutionAction: SECOND_AGENT_ACTION } };
   const resumed = asHeldBy(parked, { kind: 'done', result: CoordinatorResult.parse(DONE_RESULT), testsFailed: true });
   assert.match(resumed.kind === 'blocked' ? resumed.reason : '', /last test run of this work failed/);
+});
+
+test('BULLPEN-844: a security ticket whose document could not be filed after a failed test run still waits for a second agent, with both warnings', async () => {
+  const harness: FakeOptions = { fixture: 'stream-suite-failed.jsonl', result: { ...DONE_RESULT, proposal: PROPOSAL }, proposalOutcome: new Error('HTTP 503'), onGit: async () => { harness.ticketLabels = ['security']; } };
+  const h = makeHarness(harness);
+  await dispatchAndWait(h);
+  const patch = finalTicketWrite(h)?.args[2] as { result: string; blocker: { reason: string; resolution: Record<string, unknown> } };
+  assert.deepEqual(patch.blocker.resolution, { owner: 'agent', action: SECOND_AGENT_ACTION });
+  assert.match(patch.blocker.reason, /second agent on the Mac/);
+  assert.match(patch.blocker.reason, /document was not filed.*file the document/);
+  assert.match(patch.blocker.reason, /last test run of this work failed/);
+  assert.ok(patch.result.includes(DONE_RESULT.summary), 'the result text is kept');
+  const parked = { ticket: { ...makeTicket(), status: 'blocked' }, blocker: { cause: 'verification', reason: patch.blocker.reason, resolutionOwner: 'agent', resolutionAction: SECOND_AGENT_ACTION } };
+  const unwritten: Decision = { kind: 'blocked', reason: patch.blocker.reason.slice(patch.blocker.reason.indexOf('\n') + 1), heldResult: CoordinatorResult.parse(DONE_RESULT) };
+  assert.ok(ticketHolds(parked, unwritten, (text) => text), 'a restart finds its own write');
 });
 
 test('docs project: a run that changed only documentation on main is done; refs come from the repo URL, the diff is by sha', async () => {

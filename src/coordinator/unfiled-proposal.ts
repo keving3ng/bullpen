@@ -1,8 +1,11 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { FAILED_TESTS_WARNING } from '../second-agent.js';
 import type { Decision } from './finalize.js';
 import { deployOnlyOfRun } from './merge-deploy.js';
+import { testsFailedInRun } from './run-facts.js';
 
 type BlockedDecision = Extract<Decision, { kind: 'blocked' }>;
+type DoneDecision = Extract<Decision, { kind: 'done' }>;
 
 const RELEASE_CAUSES: readonly unknown[] = ['release', 'dependency'];
 
@@ -23,17 +26,24 @@ function withoutReleaseWait(decision: BlockedDecision): BlockedDecision {
   return waits ? { ...rest, cause: 'verification' } : decision;
 }
 
+export function heldDoneWork(db: DatabaseSync, runId: string, { result, testsFailed }: DoneDecision, reason: string): BlockedDecision {
+  const failed = testsFailed === true || testsFailedInRun(db, runId);
+  return {
+    kind: 'blocked',
+    cause: 'verification',
+    reason: failed ? `${reason}\n${FAILED_TESTS_WARNING}` : reason,
+    heldResult: result,
+    ...(failed ? { testsFailed: true } : {}),
+    ...(result.retro === undefined ? {} : { retro: result.retro }),
+  };
+}
+
 export function heldForUnfiledProposal(db: DatabaseSync, runId: string, decision: Decision): Decision {
   if (decision.kind !== 'done' && decision.kind !== 'blocked') return decision;
   const note = failedFilingNote(db, runId);
   if (note === undefined) return decision;
   if (decision.kind === 'blocked') return decision.deployRetry === undefined ? { ...withoutReleaseWait(decision), reason: `${decision.reason}\n${note}` } : decision;
   const { commit } = decision.result.evidence;
-  return {
-    kind: 'blocked',
-    cause: 'verification',
-    reason: `The work was delivered, but its document was not filed for review: file the document, then close this ticket.\nDetails: ${note}. Commit ${commit ?? 'unknown'}`,
-    ...(commit === undefined ? {} : { mergedCommit: commit }),
-    ...(decision.result.retro === undefined ? {} : { retro: decision.result.retro }),
-  };
+  const reason = `The work was delivered, but its document was not filed for review: file the document, then close this ticket.\nDetails: ${note}. Commit ${commit ?? 'unknown'}`;
+  return { ...heldDoneWork(db, runId, decision, reason), ...(commit === undefined ? {} : { mergedCommit: commit }) };
 }

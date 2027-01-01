@@ -1035,12 +1035,27 @@ test('BULLPEN-844: a shipped security ticket waits for a second agent, not for L
   assert.equal(h.sent.length, 0);
 });
 
-test('BULLPEN-844: a security ticket shipped after its last test run failed keeps that warning while it waits for a second agent', async () => {
-  const h = setup({ tickets: { ...ALL_WAITING, 'BULLPEN-94': { ...WAITING, labels: ['security'] } } });
-  h.db.prepare("INSERT INTO runs (id, project, ticket, directive, status, started_at) VALUES ('merged', 'bullpen', 'BULLPEN-94', 0, 'blocked', ?)").run(START.toISOString());
-  saveRunFact(h.db, new Redactor(), 'merged', 'testsFailed', true);
-  await h.beats(3);
-  assert.match((h.updates[0]?.patch['blocker'] as { reason: string }).reason, /last test run of this work failed/);
+test('BULLPEN-844: a shipped security ticket warns from its newest conclusive or unreadable test result', async () => {
+  const failed = { testsPassed: false, testsFailed: true };
+  const passed = { testsPassed: true, testsFailed: false };
+  const noSuite = { testsPassed: false, testsFailed: false };
+  const cases: [string, Record<string, unknown>[], RegExp | undefined][] = [
+    ['failed', [failed], /last test run of this work failed/],
+    ['failed, then a run with no suite', [failed, noSuite], /last test run of this work failed/],
+    ['failed, then passed', [failed, passed], undefined],
+    ['passed, then unreadable', [passed, { testsPassed: false, testsFailed: 'broken' }], /could not read the saved test result/],
+  ];
+  for (const [name, runs, warning] of cases) {
+    const h = setup({ tickets: { ...ALL_WAITING, 'BULLPEN-94': { ...WAITING, labels: ['security'] } } });
+    runs.forEach((facts, index) => {
+      h.db.prepare("INSERT INTO runs (id, project, ticket, directive, status, started_at) VALUES (?, 'bullpen', 'BULLPEN-94', 0, 'blocked', ?)").run(`run-${index}`, new Date(START.getTime() + index).toISOString());
+      for (const [fact, value] of Object.entries(facts)) saveRunFact(h.db, new Redactor(), `run-${index}`, fact as 'testsFailed', value);
+    });
+    await h.beats(3);
+    const { reason } = h.updates[0]?.patch['blocker'] as { reason: string };
+    if (warning === undefined) assert.doesNotMatch(reason, /Check it before closing/, name);
+    else assert.match(reason, warning, name);
+  }
 });
 
 const PARKED: FakeTicket = { status: 'blocked', blocker: { cause: 'release', reason: 'already live', resolutionOwner: 'agent', resolutionAction: SECOND_CHECK_ACTION } };

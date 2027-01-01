@@ -3,7 +3,8 @@ import { AWAITING_RELEASE_ACTION } from '../coordinator/finalize.js';
 import { isMarkedHeld } from '../kevin-hold.js';
 import { errorMessage } from '../errors.js';
 import { whenOnKevinsList, withdrawnBecause } from '../off-kevin-list.js';
-import { isSecurityLabel, isSecurityTicket, secondAgentBlocker, secondAgentReason } from '../second-agent.js';
+import { isSecurityLabel, isSecurityTicket, secondAgentBlocker, secondAgentReason, UNREADABLE_TESTS_WARNING } from '../second-agent.js';
+import type { TestResult } from '../coordinator/run-facts.js';
 
 const BLOCKED = 'blocked';
 const READY = 'ready';
@@ -26,7 +27,7 @@ export interface CloseDeps {
 export interface SettleDeps extends CloseDeps {
   isHeld: (ticketId: string) => boolean;
   liveCommit: string;
-  hasFailedTests: (ticketId: string) => boolean;
+  lastTestResult: (ticketId: string) => TestResult;
   now: () => Date;
 }
 
@@ -71,7 +72,9 @@ export async function writeBack(deps: CloseDeps, state: TicketState, reason: str
 }
 
 async function parkForSecondAgent(deps: SettleDeps, state: TicketState): Promise<string> {
-  const reason = deps.redact(secondAgentReason(deps.liveCommit, deps.hasFailedTests(state.ticket.id)));
+  const tests = deps.lastTestResult(state.ticket.id);
+  const named = secondAgentReason(deps.liveCommit, tests === 'failed');
+  const reason = deps.redact(tests === 'unreadable' ? `${named} ${UNREADABLE_TESTS_WARNING}` : named);
   const withdrawn = withdrawnBecause(deps, `The release wait no longer needs Kevin. ${reason}`);
   await deps.workbench.updateTicket(state.ticket.id, state.ticket.version, { status: BLOCKED, blocker: secondAgentBlocker(reason, deps.now()), ...whenOnKevinsList(state, withdrawn) });
   return SECOND_AGENT_SKIP;

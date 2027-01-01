@@ -36,7 +36,7 @@ export type Termination =
 
 export type Decision =
   | { kind: 'done'; result: CoordinatorResult; testsFailed?: true }
-  | { kind: 'blocked'; reason: string; cause?: BlockerCause; releaseCommit?: string; releaseProof?: string; mergedCommit?: string; releaseWait?: string; testsFailed?: true; pushConfirmed?: true; alreadyLive?: true; fromCoordinator?: true; retro?: Retro; userAction?: string; configChange?: ConfigChangeWait; waitsOn?: readonly string[]; deployPending?: DeployPending; deployRetry?: DeployPending; resultsWait?: ResultsWait; handoff?: HandoffNote & { reason: string }; handedOff?: true; secondAgent?: { result?: CoordinatorResult }; secondCheck?: true }
+  | { kind: 'blocked'; reason: string; cause?: BlockerCause; releaseCommit?: string; releaseProof?: string; mergedCommit?: string; releaseWait?: string; testsFailed?: true; pushConfirmed?: true; alreadyLive?: true; fromCoordinator?: true; retro?: Retro; userAction?: string; configChange?: ConfigChangeWait; waitsOn?: readonly string[]; deployPending?: DeployPending; deployRetry?: DeployPending; resultsWait?: ResultsWait; handoff?: HandoffNote & { reason: string }; handedOff?: true; secondAgent?: { result?: CoordinatorResult }; secondCheck?: true; heldResult?: CoordinatorResult }
   | { kind: 'limit_hit'; resetsAt: number | undefined }
   | { kind: 'setup_failed'; message: string; outage?: OutageService }
   | Termination;
@@ -294,8 +294,15 @@ function isParkedForSecondAgent(state: TicketState): boolean {
   return state.ticket.status === 'blocked' && waitsForSecondAgent(state.blocker);
 }
 
+function asSecondAgentWait(decision: Decision): Decision {
+  if (decision.kind === 'done') return awaitingSecondAgent(decision);
+  if (decision.kind !== 'blocked' || decision.heldResult === undefined || decision.secondAgent !== undefined) return decision;
+  const { heldResult } = decision;
+  return { ...decision, reason: `${secondAgentReason(heldResult.evidence.commit, false)}\n${decision.reason}`, secondAgent: { result: heldResult } };
+}
+
 export function asHeldBy(state: TicketState, decision: Decision): Decision {
-  return decision.kind === 'done' && isParkedForSecondAgent(state) ? awaitingSecondAgent(decision) : decision;
+  return isParkedForSecondAgent(state) ? asSecondAgentWait(decision) : decision;
 }
 
 export function ticketHolds(state: TicketState, decision: Decision, redact: (text: string) => string): boolean {
@@ -304,6 +311,8 @@ export function ticketHolds(state: TicketState, decision: Decision, redact: (tex
     return ended && state.result !== undefined && holdsDoneResult(state.result, decision.result, redact);
   }
   if (decision.kind !== 'blocked') return false;
+  const held = asHeldBy(state, decision);
+  if (held.kind === 'blocked' && held !== decision) return state.blocker?.reason === redact(held.reason);
   if (decision.resultsWait !== undefined && state.ticket.status === WAITING_STATUS) return true;
   return state.ticket.status === 'blocked' && state.blocker?.reason === redact(withSteps(decision.reason, decision.userAction));
 }
@@ -527,17 +536,17 @@ function writeContext(target: FinalizeTarget, decision: Decision): Record<string
   return { retroactive_reason: target.retroactiveReason };
 }
 
-async function writeDone(target: FinalizeTarget, decision: DoneDecision): Promise<Decision> {
+async function writeFinished(target: FinalizeTarget, decision: Decision): Promise<Decision> {
   let written: Decision = decision;
   await updateWithRetry(target, (ticket) => {
-    written = isSecurityTicket(ticket) ? awaitingSecondAgent(decision) : decision;
+    written = isSecurityTicket(ticket) ? asSecondAgentWait(decision) : decision;
     return { ...ticketPatchFor(written), ...writeContext(target, written) };
   });
   return written;
 }
 
 async function applyDecisionToWorkbenchFallback(target: FinalizeTarget, decision: Decision): Promise<Decision> {
-  if (decision.kind === 'done') return writeDone(target, decision);
+  if (decision.kind === 'done' || (decision.kind === 'blocked' && decision.heldResult !== undefined)) return writeFinished(target, decision);
   if (await wroteWait(target, decision)) return decision;
   await writePlainDecision(target, decision);
   return withoutResultsWait(decision);
