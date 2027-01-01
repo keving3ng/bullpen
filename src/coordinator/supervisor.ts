@@ -1927,6 +1927,7 @@ export class Supervisor {
       return;
     }
     this.saveFact(run, 'testsPassed', run.suiteRuns.passed());
+    this.saveFact(run, 'testsFailed', run.suiteRuns.failed());
     const coordinated = beginFinishing(this.deps.db, this.deps.redactor, run.runId, run.deliveryStop ?? ended, hasGuardedPush(run.project));
     const decision = hasGuardedPush(run.project) ? coordinated : await this.fileRequestedProposal(run, coordinated);
     const bullpenPushes = run.beckwith?.bullpenPushes === true;

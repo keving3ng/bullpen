@@ -97,7 +97,7 @@ export class SuiteRuns {
   private readonly open = new Map<string, OpenSuite>();
   private unresolvedFailures: string[] | undefined;
   private change: ChangeSinceFailure = 'none';
-  private lastFullPassed = false;
+  private lastFull: SuiteOutcome = 'unknown';
 
   constructor(private readonly runner: string = runnerName()) {}
 
@@ -115,7 +115,11 @@ export class SuiteRuns {
   }
 
   passed(): boolean {
-    return this.lastFullPassed;
+    return this.lastFull === 'passed';
+  }
+
+  failed(): boolean {
+    return this.lastFull === 'failed';
   }
 
   attemptEnded(): void {
@@ -145,7 +149,7 @@ export class SuiteRuns {
       tests: passed === undefined ? null : passed + (lastCount(result.text, FAILED_COUNT) ?? 0),
     };
     if (!suite.full) return record;
-    this.lastFullPassed = outcome === 'passed';
+    this.lastFull = outcome;
     if (outcome === 'unknown') {
       this.noteChange(suite.change);
       this.noteChange('unclear');

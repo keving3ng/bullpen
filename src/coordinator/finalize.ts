@@ -35,7 +35,7 @@ export type Termination =
 
 export type Decision =
   | { kind: 'done'; result: CoordinatorResult }
-  | { kind: 'blocked'; reason: string; cause?: BlockerCause; releaseCommit?: string; releaseProof?: string; mergedCommit?: string; releaseWait?: string; pushConfirmed?: true; alreadyLive?: true; fromCoordinator?: true; retro?: Retro; userAction?: string; configChange?: ConfigChangeWait; waitsOn?: readonly string[]; deployPending?: DeployPending; deployRetry?: DeployPending; resultsWait?: ResultsWait; handoff?: HandoffNote & { reason: string }; handedOff?: true }
+  | { kind: 'blocked'; reason: string; cause?: BlockerCause; releaseCommit?: string; releaseProof?: string; mergedCommit?: string; releaseWait?: string; testsFailed?: true; pushConfirmed?: true; alreadyLive?: true; fromCoordinator?: true; retro?: Retro; userAction?: string; configChange?: ConfigChangeWait; waitsOn?: readonly string[]; deployPending?: DeployPending; deployRetry?: DeployPending; resultsWait?: ResultsWait; handoff?: HandoffNote & { reason: string }; handedOff?: true }
   | { kind: 'limit_hit'; resetsAt: number | undefined }
   | { kind: 'setup_failed'; message: string; outage?: OutageService }
   | Termination;
@@ -237,6 +237,7 @@ function waitPatchOf(decision: Decision): PatchOf | undefined {
   if (decision.kind !== 'blocked') return undefined;
   const { reason, releaseWait, releaseCommit, releaseProof, resultsWait } = decision;
   if (resultsWait !== undefined) return () => resultsWaitPatch(reason, resultsWait);
+  if (decision.testsFailed === true) return undefined;
   if (releaseWait !== undefined) return (ticket) => mergedWaitPatch(ticket, reason, releaseWait);
   if (releaseCommit === undefined || releaseProof === undefined) return undefined;
   return (ticket) => finishedWaitPatch(ticket, reason, releaseCommit, releaseProof);

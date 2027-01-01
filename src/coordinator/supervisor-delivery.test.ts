@@ -416,11 +416,11 @@ test('BULLPEN-474: a Workbench commit that is not on main stays unverified', asy
   assert.match(JSON.stringify((finalTicketWrite(h)?.args[2] as Record<string, unknown>)['blocker']), /verify the Workbench change/);
 });
 
-test('BULLPEN-427: a Workbench run with a Proof section waits on its live commit, which closes it', async () => {
+const workbenchRunWithProof = (fixture: string): ReturnType<typeof makeHarness> => {
   const head = 'b'.repeat(40);
   let listings = 0;
-  const h = makeHarness({
-    ...PROTECTED_RUN, overpourDeploy: { kind: 'none' }, liveCheckOff: true,
+  return makeHarness({
+    ...PROTECTED_RUN, fixture, overpourDeploy: { kind: 'none' }, liveCheckOff: true,
     result: { ...DONE_RESULT, summary: 'Changed the page.\n\n## Proof\nchange: bbbbbbb on main, pushed to origin/main', evidence: { ...DONE_RESULT.evidence, commit: head } },
     gitResult: (args) => {
       if (args[0] === 'ls-remote') return { code: 0, stdout: `${++listings === 1 ? 'a'.repeat(40) : head}\trefs/heads/main\n` };
@@ -428,6 +428,18 @@ test('BULLPEN-427: a Workbench run with a Proof section waits on its live commit
       return undefined;
     },
   });
+};
+
+test('BULLPEN-614: a Workbench run whose last test run failed waits for its operator, with no record that it merged', async () => {
+  const h = workbenchRunWithProof('stream-suite-failed.jsonl');
+  await dispatchAndWait(h, false);
+  const patch = finalTicketWrite(h)?.args[2] as { status: string; blocker: { resolution: Record<string, unknown> } };
+  assert.deepEqual([patch.status, patch.blocker.resolution['owner'], patch.blocker.resolution['condition']], ['blocked', 'external_party', undefined]);
+});
+
+test('BULLPEN-427: a Workbench run with a Proof section waits on its live commit, which closes it', async () => {
+  const head = 'b'.repeat(40);
+  const h = workbenchRunWithProof('stream-ok.jsonl');
   await dispatchAndWait(h, false);
   const patch = finalTicketWrite(h)?.args[2] as { status: string; blocker: { resolution: { owner: string; condition?: { kind: string; commit: string; proof: string } } } };
   assert.equal(patch.status, 'blocked');
@@ -441,9 +453,11 @@ test('BULLPEN-427, BULLPEN-583: finished Bullpen work parks on its commit, and g
   const live = 'c'.repeat(40);
   const mine = 'd'.repeat(40);
   const PLAIN = { owner: 'agent', action: 'ships with next self-deploy' };
-  interface Case { closable?: string[]; tickets?: string[]; shipped?: string[]; extra?: Record<string, unknown>; labels?: string[]; held?: true; onMain?: false; short?: true; state?: string; expected: 'parked' | 'review' | 'plain' }
+  interface Case { closable?: string[]; tickets?: string[]; shipped?: string[]; extra?: Record<string, unknown>; labels?: string[]; held?: true; onMain?: false; short?: true; state?: string; fixture?: string; expected: 'parked' | 'unproven' | 'review' | 'plain' }
   const cases: Array<[string, Case]> = [
     ['merged, not released yet', { expected: 'parked' }],
+    ['BULLPEN-614: the last test run failed', { fixture: 'stream-suite-failed.jsonl', expected: 'unproven' }],
+    ['BULLPEN-614: no test run was seen', { fixture: 'stream-read-done.jsonl', expected: 'parked' }],
     ['a security ticket is parked, never closed here', { labels: ['security'], expected: 'parked' }],
     ['a live release carries it', { tickets: [TICKET_ID], closable: [TICKET_ID], shipped: [mine], expected: 'review' }],
     ['a release that did not go live proves nothing', { tickets: [TICKET_ID], closable: [TICKET_ID], shipped: [mine], state: 'failed', expected: 'parked' }],
@@ -462,7 +476,7 @@ test('BULLPEN-427, BULLPEN-583: finished Bullpen work parks on its commit, and g
   for (const [name, options] of cases) {
     const runReports: AgentRunReport[] = [];
     const harness: FakeOptions = {
-      runReports, overpourDeploy: SELF_DEPLOY_PROJECT_DEPLOY, missingSecrets: ['keg-token-bullpen'], fixture: 'stream-ok.jsonl',
+      runReports, overpourDeploy: SELF_DEPLOY_PROJECT_DEPLOY, missingSecrets: ['keg-token-bullpen'], fixture: options.fixture ?? 'stream-ok.jsonl',
       onGit: async (args) => {
         if (args[0] !== 'worktree' || args[1] !== 'add') return;
         harness.ticketLabels = options.labels ?? [];
@@ -500,7 +514,7 @@ test('BULLPEN-427, BULLPEN-583: finished Bullpen work parks on its commit, and g
     assert.equal(event?.payload['shipsOnRelease'] === true, options.expected !== 'plain', `BENCH-441: ${name}`);
     const { condition, ...resolution } = patch.blocker?.resolution as { condition?: Record<string, unknown> };
     assert.deepEqual(resolution, PLAIN, `${name}: the release job closes only this wait`);
-    if (options.expected === 'plain') assert.equal(condition, undefined, name);
+    if (options.expected !== 'parked') assert.equal(condition, undefined, name);
     else assert.deepEqual({ ...condition, proof: undefined }, { kind: 'finished_live', project: 'pour', commit: mine, proof: undefined, open_check: true }, name);
   }
 });

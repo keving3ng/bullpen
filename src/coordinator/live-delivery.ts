@@ -18,6 +18,7 @@ import { deploysAfterBeckwithPush } from './reporter/beckwith-projects.js';
 import { needsChecker, needsLiveCheck } from './live-check.js';
 import type { LiveCheckGate, LiveCheckOutcome } from './live-check.js';
 import { coordinatorAgent } from './paths.js';
+import { readRunFact } from './run-facts.js';
 
 type DoneDecision = Extract<Decision, { kind: 'done' }>;
 type BlockedDecision = Extract<Decision, { kind: 'blocked' }>;
@@ -138,6 +139,12 @@ export class LiveDelivery {
   }
 
   async settle(run: LiveRun, decision: Decision): Promise<Decision> {
+    const settled = await this.settleWork(run, decision);
+    const failed = readRunFact(this.host.db, run.runId, 'testsFailed');
+    return settled.kind === 'blocked' && failed.known && failed.value ? { ...settled, testsFailed: true } : settled;
+  }
+
+  private async settleWork(run: LiveRun, decision: Decision): Promise<Decision> {
     if (decision.kind !== 'done') return this.settleMergedWork(run, this.manualAfterConfigChange(run, decision));
     if (this.host.isWorkbenchProject(run.project)) return this.workbenchHandoff(run, decision);
     return this.applies(run.project) ? this.checkRun(run, decision) : this.settleMergedWork(run, decision);

@@ -72,13 +72,14 @@ test('BULLPEN-270: the runner name uses the container CPU limit, so runs on diff
   assert.equal(runnerName(() => 'max 100000\n'), runnerName(() => { throw new Error('no cgroup'); }));
 });
 
-test('BULLPEN-614: the report-only pass flag follows the last full run only, not later edits', () => {
+test('BULLPEN-614: the pass and failure flags follow the last full run only, not later edits, and an unreadable run sets neither', () => {
   const suites = new SuiteRuns('runner-a');
   const see = (type: string, content: Record<string, unknown>): void => void suites.observe(parseStreamLine(JSON.stringify({ type, message: { content: [content] } })), 'npm test', 0, 1);
-  for (const [id, text, isError, passed] of [['a', PASSED, false, true], ['b', FAILED, true, false]] as const) {
+  assert.deepEqual([suites.passed(), suites.failed()], [false, false], 'no run yet');
+  for (const [id, text, isError, passed, failed] of [['a', PASSED, false, true, false], ['b', FAILED, true, false, true], ['c', 'Command timed out', true, false, false]] as const) {
     see('assistant', { type: 'tool_use', id, name: 'Bash', input: { command: 'npm test' } });
     see('user', { type: 'tool_result', tool_use_id: id, content: [{ type: 'text', text }], is_error: isError });
     see('assistant', { type: 'tool_use', id: `${id}-edit`, name: 'Edit', input: { file_path: 'src/a.ts' } });
-    assert.equal(suites.passed(), passed, id);
+    assert.deepEqual([suites.passed(), suites.failed()], [passed, failed], id);
   }
 });

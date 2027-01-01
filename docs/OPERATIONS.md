@@ -898,7 +898,9 @@ BENCH-441: a ticket blocked with the earlier cause `dependency` and that action 
 weekly report, the heartbeat and the repeat-failure check. An unverified claim is written with cause `dependency`.
 BULLPEN-427: that block also carries Workbench's `finished_live` condition on the commit, once Bullpen saw it on main and
 not in the last live release, because Workbench returns an agent-owned block with no condition to Ready after 24 hours
-and the finished ticket ran again.
+and the finished ticket ran again. Workbench shows a ticket as merged from that condition, so a run whose last full test run
+failed gets the same block without it (BULLPEN-614): the release job still ships and closes it, and if no release does
+within 24 hours the ticket runs again. A run with no test result Bullpen could read keeps the condition.
 
 BULLPEN-583: nothing closes a released ticket except the live release record, with one exception still open: Workbench's
 verified-done path accepts a proof the worker wrote itself. Once a release is live, a judge with no
