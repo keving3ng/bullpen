@@ -53,7 +53,7 @@ function verdict(view: JsonRecord): HTMLElement {
 function releaseView(trace: JsonRecord): HTMLElement {
   const changes = ms(trace, 'changes');
   const totals = recordField(trace, 'totals');
-  const key = KINDS.map((kind) => el('span', { className: `trace--${kind}`, text: `${KIND_WORDS[kind]} ${duration(ms(totals, kind))}` }));
+  const key = KINDS.filter((kind) => ms(totals, kind) > 0).map((kind) => el('span', { className: `trace--${kind}`, text: `${KIND_WORDS[kind]} ${duration(ms(totals, kind))}` }));
   return el('section', { className: 'trace' }, [
     el('h3', { text: `Live ${formatTime(new Date(ms(trace, 'endMs')).toISOString())}: ${changes === 1 ? 'one ticket' : `${changes} tickets`} in ${duration(ms(trace, 'endMs') - ms(trace, 'startMs'))}` }),
     el('p', { className: 'trace-verdict', text: `Largest step: ${stringField(trace, 'largest')}.` }),
@@ -64,13 +64,17 @@ function releaseView(trace: JsonRecord): HTMLElement {
 }
 
 function loopView(loop: JsonRecord): HTMLElement {
-  const rows = recordsField(loop, 'steps').map((step) => [stringField(step, 'label'), String(ms(step, 'runs')), ...['medianMs', 'longestMs', 'totalMs', 'cpuMs'].map((key) => duration(ms(step, key)))]);
+  const steps = recordsField(loop, 'steps');
+  const shown = steps.filter((step) => ms(step, 'totalMs') * PERCENT >= ms(loop, 'busyMs'));
+  const hidden = steps.length - shown.length;
+  const rows = shown.map((step) => [stringField(step, 'label'), String(ms(step, 'runs')), ...['medianMs', 'longestMs', 'totalMs', 'cpuMs'].map((key) => duration(ms(step, key)))]);
   const idleMs = Math.max(0, ms(loop, 'windowMs') - ms(loop, 'busyMs'));
   return el('section', { className: 'trace' }, [
     el('h3', { text: `Scheduling, last ${duration(ms(loop, 'windowMs'))}` }),
     el('p', { className: 'trace-verdict', text: `Working ${duration(ms(loop, 'busyMs'))}, of which at most ${duration(ms(loop, 'cpuMs'))} was computing. Between passes ${duration(idleMs)}.` }),
     verdict(loop),
     renderTable(LOOP_HEADERS, rows),
+    ...(hidden === 0 ? [] : [el('p', { className: 'muted', text: `${hidden} more ${hidden === 1 ? 'step' : 'steps'} took under 1% each.` })]),
   ]);
 }
 

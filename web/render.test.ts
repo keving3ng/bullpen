@@ -106,9 +106,9 @@ test('BULLPEN-562: a release trace groups waiting and computing bars and says wh
     startMs: 0, endMs: 600_000, changes: 2, totals: { waiting: 450_000, computing: 150_000, unmeasured: 0 }, largest: 'Waiting for agents', profile: 'no', evidence: HOSTILE,
     steps: [step('Waiting for agents', 'waiting', 150_000, 600_000), step('Running tests', 'computing', 0, 150_000)],
   };
-  const loop = { windowMs: 3_600_000, busyMs: 60_000, cpuMs: 900, profile: 'no', evidence: '', steps: [{ label: 'Reading tickets', runs: 4, totalMs: 60_000, medianMs: 15_000, longestMs: 20_000, cpuMs: 900 }] };
+  const loop = { windowMs: 3_600_000, busyMs: 60_000, cpuMs: 900, profile: 'no', evidence: '', steps: [{ label: 'Reading tickets', runs: 4, totalMs: 60_000, medianMs: 15_000, longestMs: 20_000, cpuMs: 900 }, { label: 'Tiny step', runs: 4, totalMs: 4, medianMs: 1, longestMs: 1, cpuMs: 1 }] };
   const root = assertShownAsText(renderTraces({ releases: [release], loop }), 'traces');
-  for (const text of ['2 tickets in 10 min', 'Waiting 8 min', 'Computing 3 min', 'not worth taking', 'Between passes 59 min', '900 ms']) assert.ok(root.textContent.includes(text), `${text} in ${root.textContent}`);
+  for (const text of ['2 tickets in 10 min', 'Waiting 8 min', 'Computing 3 min', 'not worth taking', 'Between passes 59 min', '900 ms', '1 more step took under 1% each.']) assert.ok(root.textContent.includes(text), `${text} in ${root.textContent}`);
   const bars = allElements(root).filter((element) => element.className.startsWith('trace-bar')).map((element) => [element.className, element.style.left, element.style.width]);
   assert.deepEqual(bars, [['trace-bar trace--waiting', '25%', '75%'], ['trace-bar trace--computing', '0%', '25%']]);
   assert.ok(asFake(renderTraces({ releases: [], loop: null })).textContent.includes('No release has gone live yet.'));

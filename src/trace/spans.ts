@@ -12,7 +12,6 @@ export interface Span {
   cpuMs: number | undefined;
 }
 
-
 export interface StepTimer {
   record(span: Span): void;
   time<T>(step: string, work: () => Promise<T>, cpuMs?: () => number | undefined): Promise<T>;

@@ -5,6 +5,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { linuxOnly } from '../linux-only.js';
 import { endRelease, insertRelease } from '../release/store.js';
+import { runTimed } from '../release/timed-command.js';
 import { openDatabase } from '../store/db.js';
 import { processCpu, treeCpuMs } from './process-cpu.js';
 import { loopTrace, releaseTraces } from './release-trace.js';
@@ -93,6 +94,12 @@ test('BULLPEN-562: earlier tries and the waits around them are part of the next 
     ['Waiting for the next try', 'waiting', -40, 0],
     ['Tests, review, agents finishing and Keg\'s build (not timed apart)', 'unmeasured', 0, 50],
   ]);
+  assert.match(releaseTraces(liveAfterWaits())[0]?.evidence ?? '', /not timed step by step/);
+  const mostlyWaiting = liveAfterWaits();
+  stage(mostlyWaiting, -29, { stage: 'release_pacer_denied' });
+  mostlyWaiting.exec("DELETE FROM events WHERE ts = '" + iso(45) + "'");
+  mostlyWaiting.exec("UPDATE self_releases SET ended_at = '" + iso(8) + "' WHERE id = 'b'");
+  assert.match(releaseTraces(mostlyWaiting)[0]?.evidence ?? '', /is waiting.*Computing can only hide in the 8 min that was not timed/, 'an untimed stretch is never called idle');
   assert.deepEqual(releaseTraces(openDatabase(':memory:')), []);
 });
 
@@ -138,4 +145,16 @@ test('BULLPEN-562: processor time covers a command\'s children, also in their ow
     await once(child, 'exit');
   }
   assert.equal(treeCpuMs(pid), undefined, 'a process that is gone has no reading');
+});
+
+test('BULLPEN-562: a timed release command records its step with a processor reading', linuxOnly('reads processor time from /proc'), async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const db = openDatabase(':memory:');
+  const steps = createTracer(db, Date.now, assert.ifError)('a');
+  const command = { args: [process.execPath, '-e', ''], cwd: '/', env: {}, timeoutMs: MINUTE_MS };
+  const running = runTimed(steps, 'install', command, undefined, new AbortController().signal);
+  t.mock.timers.tick(MINUTE_MS);
+  const { code } = await running;
+  const [span] = spansOf(db, 'a');
+  assert.deepEqual([code, span?.step, typeof span?.cpuMs], [0, 'install', 'number']);
 });

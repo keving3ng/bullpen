@@ -234,7 +234,9 @@ function judge(steps: readonly TraceStep[], wallMs: number): Pick<ReleaseTrace, 
   const busiest = longest(steps.filter(({ kind }) => kind === 'computing'));
   const cpu = (step: TraceStep): string => `${timeWords(step.cpuMs ?? 0)} of processor time in ${timeWords(durationOf(step))}`;
   if (top.kind === 'computing') return { largest: top.label, profile: 'yes', evidence: `The largest step (${size}) is busy computing: ${cpu(top)}.` };
-  const computing = busiest === undefined ? 'No step was busy computing.' : `The longest computing step is "${busiest.label}": ${cpu(busiest)}.`;
+  const untimed = longest(steps.filter(({ kind }) => kind === 'unmeasured'));
+  const none = untimed === undefined ? 'No step was busy computing.' : `Computing can only hide in the ${timeWords(durationOf(untimed))} that was not timed step by step, which is shorter.`;
+  const computing = busiest === undefined ? none : `The longest computing step is "${busiest.label}": ${cpu(busiest)}.`;
   return { largest: top.label, profile: 'no', evidence: `The largest step (${size}) is waiting, which a processor profile cannot show. ${computing}` };
 }
 

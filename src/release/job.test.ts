@@ -62,6 +62,7 @@ import type { TurnOrigin } from '../leon/turn-context.js';
 import { createShippedCloseHandler } from './close-on-answer.js';
 import { KEVIN_DECISIONS_ENV } from '../selfdeploy/reviewer.js';
 import { SECOND_AGENT_ACTION, SECOND_CHECK_ACTION } from '../second-agent.js';
+import { createTracer, spansOf } from '../trace/spans.js';
 
 const START = new Date('2026-12-12T15:00:00Z');
 const HEAD = 'a'.repeat(40);
@@ -415,6 +416,16 @@ test('the release job mints its own Keg credential and hands it to its self-depl
   await h.beats(1);
   assert.equal(h.minted.length, 1, 'the release mints one credential of its own');
   assert.equal(h.runs[0]?.kegToken, 'minted-secret', 'the self-deploy receives the minted token');
+});
+
+test('BULLPEN-562: the steps of a release are timed under the id the release is stored with', async () => {
+  const h = setup();
+  const job = new ReleaseJob({ ...h.deps, trace: createTracer(h.db, () => START.getTime(), assert.ifError) });
+  await job.tick();
+  await job.whenIdle();
+  h.runs[0]?.steps?.record({ step: 'tests', startMs: START.getTime(), endMs: START.getTime() + 1, cpuMs: 1 });
+  const id = String(h.db.prepare('SELECT id FROM self_releases').get()?.['id']);
+  assert.deepEqual(spansOf(h.db, id).map(({ step }) => step), ['tests']);
 });
 
 test('BULLPEN-163: unreleased main starts one batched self-deploy; released main or any brake starts none', async () => {

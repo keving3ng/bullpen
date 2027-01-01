@@ -3361,7 +3361,7 @@ Bullpen's HTTP server (port `8410`) serves a read-only web UI beside `/healthz` 
 BULLPEN-89 (Kevin's decision, 2026-12-07) the page, its assets, every `GET /api/*` read and the
 `/api/stream` WebSocket are open with no login: `https://bullpen.example.test` opens straight to the live page.
 Kevin's chat with Leon is the exception (Kevin's directive #23, 2026-12-08): it stays behind a login even on
-the home network and Tailscale. So do `/api/release-blocks`, `/api/history` and `/api/capability` (BULLPEN-377).
+the home network and Tailscale. So do `/api/release-blocks`, `/api/history`, `/api/capability` (BULLPEN-377) and `/api/traces` (BULLPEN-562).
 The UI is read-only (Plan C): nothing in it changes state or sends to Telegram.
 
 - **Read-only:** only `GET` is served (any other method is a JSON 404), apart from `POST /login`, which only
@@ -3420,6 +3420,14 @@ The UI is read-only (Plan C): nothing in it changes state or sends to Telegram.
   - `/api/services`: per health-checked service (each project with a `health_url`), `ok`, `unhealthy` (the
     heartbeat saw it not running), `check_failing` (its check failed 3 times in a row) or `unknown` (no
     heartbeat yet), from the heartbeat state. No Keg call.
+  - `/api/traces` (BULLPEN-562, needs a session): the newest 3 live releases step by step, from the first wait to live,
+    and the last day of scheduling passes. The page shows it under "Where release time goes". A step is `computing` when
+    the processor time of its processes is at least half its length, `waiting` when it is less or when the work is
+    elsewhere (the reviewer, Keg, running agents), and `unmeasured` when the time was not recorded. Releases from before
+    this shipped have only the stages in the event log, so their tests, review and build are one `unmeasured` step. A
+    command's processor time is read from `/proc` every 2 s, so it is slightly low; a scheduling step's is the whole
+    Bullpen process's, so it is an upper bound. Spans are in `trace_spans`, kept 14 days. A trace that cannot be written is
+    an `error` event (stage `trace`) and never stops a release or a heartbeat.
   - `/api/directives`: every directive, active or not. An inactive standing directive (Leon's proposal, or a
     revoked rule) has `untrusted: true`: its text is Leon's, shown (with a chat session) so Kevin can approve it.
     Without a session there is no `text`, except built-in rule 0.

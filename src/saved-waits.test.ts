@@ -95,6 +95,7 @@ const TABLES: Readonly<Record<string, Declaration>> = {
   ticket_owner_messages: 'not a wait: when Kevin last wrote',
   ticket_starts: 'wait: no reader yet',
   ticket_summaries: 'not a wait: summaries',
+  trace_spans: 'not a wait: history of timed steps',
   usage_rows: 'wait: read by unsentUsageTimes',
   usage_windows: 'not a wait: readings',
   web_sessions: 'not a wait: sessions that expire',
