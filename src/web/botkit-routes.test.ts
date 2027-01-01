@@ -46,6 +46,7 @@ async function setup(token: string | undefined | null = TOKEN, decisions: unknow
   const kept: string[] = [];
   const fail = { next: false };
   const gate: { wait: Promise<void> | undefined } = { wait: undefined };
+  const clock = { now: NOW };
   const dropped: string[] = [];
   const redactor = new Redactor();
   const router = scriptedRouter(db, redactor, decisions, admit);
@@ -63,7 +64,7 @@ async function setup(token: string | undefined | null = TOKEN, decisions: unknow
       replies: {
         db,
         redactor,
-        now: () => NOW,
+        now: () => clock.now,
         workbench: {
           createTicket: async (input) => {
             await gate.wait;
@@ -91,7 +92,7 @@ async function setup(token: string | undefined | null = TOKEN, decisions: unknow
     return { status: response.status, body: (await response.json()) as Record<string, unknown> };
   };
   const outbox = async () => ((await call('outbox')).body['prototypes'] as { name: string; messages: { id: string; text: string; buttons?: { reply: string }[] }[] }[])[0]?.messages ?? [];
-  return { db, filed, kept, dropped, call, outbox, fail, gate, seen: router.seen, close: () => server.close() };
+  return { db, filed, kept, dropped, call, outbox, fail, gate, clock, seen: router.seen, close: () => server.close() };
 }
 
 test('botkit endpoints refuse a wrong secret, and every secret while none is stored', async () => {
@@ -190,7 +191,7 @@ test('BULLPEN-179: only an answer can ask for a screenshot, and the facts offer 
 
 test('BULLPEN-179: an unclear message asks with buttons and files only on Kevin\'s yes; without the pacer\'s go-ahead the model is not called', async () => {
   for (const admit of [true, false]) {
-    const app = await setup(TOKEN, [{ action: 'confirm', reply: 'Add a dark mode?', title: 'Add a dark mode' }, { action: 'answer', reply: 'Nothing is waiting.' }], admit);
+    const app = await setup(TOKEN, [{ action: 'confirm', reply: 'Add a dark mode?', title: 'Add a dark mode' }], admit);
     await app.call('bot', { prototype: 'gut-check', status: 'connected' });
     await app.call('replies', { id: '8:1', prototype: 'gut-check', text: 'dark?' });
     assert.equal(app.filed.length, 0, `nothing is filed before the tap (admit ${admit})`);
@@ -199,17 +200,17 @@ test('BULLPEN-179: an unclear message asks with buttons and files only on Kevin\
     await app.call('replies', { id: '8:2', prototype: 'gut-check', text: 'yes' });
     await app.call('replies', { id: '8:3', prototype: 'gut-check', text: 'yes' });
     assert.deepEqual(app.filed.map((ticket) => ticket.title), ['dark?'], 'one yes files it once');
-    assert.equal(app.seen.length, admit ? 2 : 0, 'the second yes, with nothing pending, is routed like any message');
+    assert.equal(app.seen.length, admit ? 1 : 0, 'BULLPEN-850: the second yes, with nothing pending, is not routed');
     app.close();
   }
-  const app = await setup(TOKEN, [{ action: 'confirm', reply: 'Add a dark mode?' }, { action: 'answer', reply: 'It is live.' }, { action: 'answer', reply: 'Yes to what?' }, { action: 'confirm', reply: 'Dark mode?' }]);
+  const app = await setup(TOKEN, [{ action: 'confirm', reply: 'Add a dark mode?' }, { action: 'answer', reply: 'It is live.' }, { action: 'confirm', reply: 'Dark mode?' }]);
   for (const [index, text] of ['dark?', 'is it live', 'yes'].entries()) await app.call('replies', { id: `5:${index}`, prototype: 'gut-check', text });
   assert.equal(app.filed.length, 0);
   await app.call('replies', { id: '5:3', prototype: 'gut-check', text: 'dark?' });
   app.fail.next = true;
   assert.equal((await app.call('replies', { id: '5:4', prototype: 'gut-check', text: 'yes' })).status, 503);
   await app.call('replies', { id: '5:4', prototype: 'gut-check', text: 'yes' });
-  assert.deepEqual([app.filed.map((ticket) => ticket.title), app.seen.length], [['dark?'], 4]);
+  assert.deepEqual([app.filed.map((ticket) => ticket.title), app.seen.length], [['dark?'], 3]);
   app.close();
 });
 
@@ -284,6 +285,7 @@ test('BULLPEN-407: a reply after a closed confirm question is routed afresh, and
   const cases = [
     [{ action: 'answer', reply: 'It is live.' }, `It is live.\n\n${closed}`, []],
     [{ action: 'confirm', reply: 'Start it?' }, closed, []],
+    [{ action: 'confirm', reply: 'File it?', title: 'Yes' }, closed, []],
     [{ action: 'file', reply: 'On it.', title: 'Start the edited step' }, 'File this change: Start the edited step? (yes or no)', ['Start the edited step']],
   ] as const;
   for (const [decision, answer, filed] of cases) {
@@ -312,4 +314,24 @@ test('BULLPEN-672: a reply that is not a bare yes or no, after a closed question
   assert.equal(app.filed.length, 0);
   assert.doesNotMatch(app.seen[1]?.prompt ?? '', /dark/);
   app.close();
+});
+
+test('BULLPEN-850: a yes or no after the question expired files nothing, asks for the change again, and a further yes files nothing either', async () => {
+  const later = new Date(NOW.getTime() + 25 * 60 * 60_000);
+  for (const text of ['yes', 'No.', 'go ahead', 'yes please', 'Yup, thanks!']) {
+    for (const decision of [undefined, FILE_IT, { action: 'confirm', reply: 'File it?' }]) {
+      const name = `${text}, router ${decision?.action ?? 'refused'}`;
+      const app = await setup(TOKEN, [decision, decision], decision !== undefined);
+      await app.call('bot', { prototype: 'gut-check', status: 'connected' });
+      await app.call('replies', { id: '12:1', prototype: 'gut-check', text: 'drop it' });
+      app.clock.now = later;
+      await app.call('replies', { id: '12:2', prototype: 'gut-check', text });
+      const answer = (await app.outbox()).at(-1);
+      assert.match(answer?.text ?? '', /nothing was filed.*Say the change again/, name);
+      assert.equal(answer?.buttons, undefined, name);
+      await app.call('replies', { id: '12:3', prototype: 'gut-check', text: 'yes' });
+      assert.deepEqual([app.filed, app.dropped], [[], []], name);
+      app.close();
+    }
+  }
 });

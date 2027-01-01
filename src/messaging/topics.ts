@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { CaptureHandler } from '../capture.js';
 import type { ProjectConfig } from '../config.js';
-import { rememberTurn } from '../message-router.js';
+import { confirmAnswer, rememberTurn } from '../message-router.js';
 import type { Route } from '../message-router.js';
 import { appendEvent } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
@@ -247,6 +247,7 @@ export interface TopicRoutingDeps {
   sendScreenshot: (project: string, caption: string) => Promise<boolean>;
 }
 
+const BARE_ANSWER_REPLY = 'I cannot tell what that answers, so nothing was filed. If a question is waiting here, tap its button or reply to that message. Otherwise say the change again.';
 const NO_SCREENSHOT = 'I could not take a screenshot of it just now.';
 
 async function screenshotSent(deps: TopicRoutingDeps, project: string, caption: string): Promise<boolean> {
@@ -261,6 +262,10 @@ async function screenshotSent(deps: TopicRoutingDeps, project: string, caption: 
 export function createTopicRouting(deps: TopicRoutingDeps): (message: OwnerMessage, project: string) => Promise<void> {
   return async (message, project) => {
     if (message.forwarded === true) return deps.capture.fileIn(message, project);
+    if (confirmAnswer(message.text) !== undefined) {
+      await deps.notify({ kind: 'command_reply', text: BARE_ANSWER_REPLY, topic: project });
+      return;
+    }
     const place = `topic:${project}`;
     let decision: Awaited<ReturnType<Route>>;
     try {

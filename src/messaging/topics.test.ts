@@ -428,6 +428,20 @@ test('BULLPEN-122/179: in the overpour topic the router answers, files an overpo
   assert.equal(t.route.length, 1);
 });
 
+test('BULLPEN-850: a bare yes or no in a topic files nothing, offers no button to file it, and asks for the change again', async () => {
+  for (const text of ['yes', 'No.', 'yes please']) {
+    for (const reply of ['Should I file that as a change?', 'THROW']) {
+      const t = await setup();
+      await t.routeGroup({ text: '/topic overpour', messageId: 2, group: PLACE });
+      t.decisions.push({ action: 'confirm', reply, title: text });
+      await t.routeGroup({ text, messageId: 3, group: PLACE });
+      const answer = t.sent.at(-1);
+      assert.match(answer?.text ?? '', /nothing was filed.*say the change again/, `${text}, ${reply}`);
+      assert.deepEqual([answer?.opts.topic, answer?.opts.buttons, t.filed], ['overpour', undefined, []], `${text}, ${reply}`);
+    }
+  }
+});
+
 test('BULLPEN-179: asked for screenshots in a topic, Kevin gets one with no ticket, or a plain line when none can be taken', async () => {
   for (const outcome of [true, false, 'throw'] as const) {
     const t = await setup();

@@ -179,8 +179,8 @@ export function clearPendingChange(db: DatabaseSync, place: string): void {
 }
 
 export function confirmAnswer(text: string): 'yes' | 'no' | undefined {
-  const words = text.trim().toLowerCase().replace(/[.!]+$/, '');
-  if (['yes', 'y', 'yes, file it', 'file it', 'yep', 'yeah', 'do it', 'go ahead', 'ok, file it'].includes(words)) return 'yes';
-  if (['no', 'n', 'nope', "don't", 'dont', 'cancel', 'no thanks', "don't file it"].includes(words)) return 'no';
+  const words = text.trim().toLowerCase().replace(/[.!]+$/, '').replace(/(?:,\s*|\s+)(?:please|thanks|thank you)$/, '');
+  if (['yes', 'y', 'yup', 'yes, file it', 'file it', 'yep', 'yeah', 'do it', 'go ahead', 'ok, file it'].includes(words)) return 'yes';
+  if (['no', 'n', 'nope', "don't", 'dont', 'cancel', "don't file it"].includes(words)) return 'no';
   return undefined;
 }

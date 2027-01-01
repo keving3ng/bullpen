@@ -45,6 +45,7 @@ function commandOf(text: string, name: string): Command {
 }
 
 const CLOSED_QUESTION_REPLY = 'That yes or no question is closed, so nothing was filed or started. Tell me what to change, or ask Leon to start a step.';
+const NO_QUESTION_REPLY = 'I have no open question for that answer, so nothing was filed. Say the change again, or ask Leon to start a step.';
 const CONFIRM_BUTTONS = [{ label: 'Yes, file it', reply: 'yes' }, { label: 'No', reply: 'no' }];
 
 const DROP_BUTTONS = [{ label: 'Yes, drop it', reply: 'yes' }, { label: 'No', reply: 'no' }];
@@ -110,7 +111,7 @@ async function answerClosedQuestion(deps: PrototypeReplyDeps, prototype: Prototy
   clearPendingChange(deps.db, place);
   forgetTurns(deps.db, place);
   const { action, title, reply: routed } = await deps.route({ place, project: `${prototype.name} (a prototype)`, facts, text: reply.text });
-  const named = (action === 'file' || action === 'confirm') && title !== titleFromText(reply.text);
+  const named = (action === 'file' || action === 'confirm') && title !== titleFromText(reply.text) && confirmAnswer(title) === undefined;
   if (named) savePendingChange(deps.db, place, { title, text: `${title}\n\nHis message: ${reply.text}`, key: `prototype-reply-${reply.id}` }, deps.now());
   const informs = action === 'answer' || action === 'status';
   const answer = named ? { text: `File this change: ${title}? (yes or no)`, buttons: CONFIRM_BUTTONS } : { text: informs ? `${routed}\n\n${CLOSED_QUESTION_REPLY}` : CLOSED_QUESTION_REPLY };
@@ -139,6 +140,10 @@ async function routeChange(deps: PrototypeReplyDeps, prototype: Prototype, reply
     if (yesNo === 'yes') await fileChange(deps, prototype, pending);
     clearPendingChange(deps.db, place);
     return { text: yesNo === 'no' ? 'OK, nothing filed.' : 'Filed it. I will message you when that change is live.' };
+  }
+  if (confirmAnswer(reply.text) !== undefined) {
+    clearPendingChange(deps.db, place);
+    return { text: NO_QUESTION_REPLY };
   }
   const decision = await deps.route({ place, project: `${prototype.name} (a prototype)`, facts: await deps.facts(prototype), text: reply.text });
   const change = { title: titleFromText(reply.text), text: changeText(deps, place, reply.text), key: `prototype-reply-${reply.id}` };

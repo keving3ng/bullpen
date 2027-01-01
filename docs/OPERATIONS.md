@@ -3354,7 +3354,9 @@ stopped; keep and drop still work, and botkit's outbox still lists it as `active
 What a released bot never collected goes through Leon's chat at the next prototype sync, within about a minute; a yes or
 no question stays behind, because only that bot could take the answer (BULLPEN-848). A ticket's title is always Kevin's own
 words, never the model's (it has read untrusted facts and a title is not fenced). Any message that is not a yes or no
-clears a waiting confirm. In a topic, a router or reply failure is logged (`topic_route`) and the message takes the
+clears a waiting confirm. A bare yes or no with no question open never reaches the router: nothing is filed and the
+answer asks for the change again, in a prototype's bot and in a project topic, where a question is answered only by its
+button or a reply to it (BULLPEN-850). In a topic, a router or reply failure is logged (`topic_route`) and the message takes the
 capture path as before.
 
 **Owner gate.** Unchanged: only Kevin's Telegram user id counts, in his private chat or in a supergroup. Other
