@@ -286,6 +286,13 @@ test('verify failure restores previous version + exception', async () => {
   assert.equal(t.notices[0]?.ref, 'rotation:rotation-canary');
 });
 
+test('BULLPEN-855: an unparseable updated_time is could not check', async () => {
+  const t = setup({ writes: true });
+  t.vault.seed('rotation-canary', OLD_CANARY, 1, 'garbage');
+  assert.equal(await rotateSecret(t.deps, policyFor('rotation-canary')), 'unread');
+  assert.deepEqual(t.vault.writes(), []);
+});
+
 test('manual secret 80 days old → secretsDue, no write', async () => {
   const t = setup();
   recordPriorCanaryRotation(t.db);
@@ -450,10 +457,12 @@ test('secretPolicies sets the canary max and act-at age, leaving every other pol
 
 test('a configured canary age drives both the job and the heartbeat', async () => {
   const t = setup();
+  seedFreshSecrets(t.vault);
   recordPriorCanaryRotation(t.db);
   t.vault.seed('rotation-canary', OLD_CANARY, 1, daysAgo(8));
   const deps = { ...t.deps, policies: secretPolicies(14) };
   assert.deepEqual((await createSecretsDue(deps)()).due, []);
+  assert.equal(await createRotationRunner(deps)(jobStub(), NOW), 'ok');
   assert.deepEqual(t.vault.writes(), []);
   t.clock.now = new Date(NOW.getTime() + 6 * DAY_MS);
   assert.deepEqual((await createSecretsDue(deps)()).due, ['rotation-canary']);
