@@ -1051,6 +1051,7 @@ test('BULLPEN-732: a parked ticket that could not be read keeps its run, and the
     assert.equal(h.wbCalls.filter((c) => c.method === 'updateTicket').length, 1, `${name}: nothing written unread`);
     assert.deepEqual([notices.length, ended], [before, []], `${name}: nobody is told it ended`);
     assert.ok(h.events().some((e) => e.kind === 'error' && String(e.payload['message']).includes('could not re-read the parked ticket')), name);
+    if (restarts) await h.sup.stopBackgroundChecks();
     const next = restarts ? h.restart() : h.sup;
     if (restarts) await next.reconcileOnStartup();
     await next.recheckSelfDeploys();
