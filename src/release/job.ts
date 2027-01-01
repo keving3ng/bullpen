@@ -1957,7 +1957,7 @@ export class ReleaseJob {
     const { confirmed } = judgement;
     const live = `Bullpen's release ${releaseId} (self-deploy ${selfDeployId}) is live at ${row.head}, but`;
     await handUnconfirmedToReview(this.settleDeps(row.head), row.closable.filter((id) => !Object.hasOwn(confirmed, id) && !unsettledByRelease(judgement).includes(id)), `${live} no second agent confirmed this ticket is finished, so it was not closed.`, outcome);
-    await settleUnconfirmed(this.secondCheckDeps(this.confirmDeps(row)), judgement, outcome);
+    await settleUnconfirmed(this.secondCheckDeps(this.confirmDeps(row)), this.settleDeps(row.head), judgement, outcome);
     const closeTriesLeft = row.closeAttempts + 1 < MAX_CLOSE_ATTEMPTS;
     if (outcome.failed.length > 0 && closeTriesLeft) {
       countCloseAttempt(deps.db, row.id);

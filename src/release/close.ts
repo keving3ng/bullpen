@@ -76,13 +76,18 @@ async function parkForSecondAgent(deps: SettleDeps, state: TicketState): Promise
   return SECOND_AGENT_SKIP;
 }
 
+export async function keepHeldOrSecured(deps: SettleDeps, state: TicketState): Promise<string | undefined> {
+  const unsecured = { ...state.ticket, labels: state.ticket.labels.filter((label) => !isSecurityLabel(label)) };
+  if (isMarkedHeld({ ticket: unsecured, blocker: state.blocker }) || deps.isHeld(state.ticket.id)) return HELD_SKIP;
+  return isSecurityTicket(state.ticket) ? parkForSecondAgent(deps, state) : undefined;
+}
+
 async function handToReview(deps: SettleDeps, ticketId: string, reason: string): Promise<string> {
   const state = await deps.workbench.getTicketState(ticketId);
   if (!(await deps.isTrusted(state.ticket))) return UNTRUSTED_SKIP;
   if (!waitsOnRelease(state)) return state.ticket.status;
-  const unsecured = { ...state.ticket, labels: state.ticket.labels.filter((label) => !isSecurityLabel(label)) };
-  if (isMarkedHeld({ ticket: unsecured, blocker: state.blocker }) || deps.isHeld(ticketId)) return HELD_SKIP;
-  if (isSecurityTicket(state.ticket)) return parkForSecondAgent(deps, state);
+  const kept = await keepHeldOrSecured(deps, state);
+  if (kept !== undefined) return kept;
   const sent = await sendBackHeld(deps, ticketId, reason);
   return sent === 'sent' ? REVIEW_SKIP : state.ticket.status;
 }

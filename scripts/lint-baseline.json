@@ -312,9 +312,6 @@
       "src/release/approval-rate.ts": {
         "recordSelfDeploys": 1
       },
-      "src/release/confirm.ts": {
-        "stateIfEligible": 1
-      },
       "src/release/job.ts": {
         "sendBackHeldOrNull": 1,
         "ReleaseJob.leftoverIds": 1,

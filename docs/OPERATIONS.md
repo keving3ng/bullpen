@@ -920,7 +920,7 @@ record is then sent without it. A ticket on hold (a
 `hold` or `on-hold` label, or `/hold`) stays where it is.
 
 BULLPEN-845: only the judge's own "not delivered" returns a ticket to Ready, with what is missing as a comment, at most
-twice; the third time it goes to Leon, as does a ticket Kevin has since had a say on. A ticket the judge could not judge (unreachable, unreadable reply, out of time, or work not
+twice; the third time it goes to Leon, as does a ticket Kevin has since had a say on. A ticket the judge could not judge (unreachable, the ticket could not be read, unreadable reply, out of time, or work not
 all live), and a run that reports a commit already live, stay blocked with "Bullpen has a second agent check it against
 the live release". The release job judges them again while no release is open, six hours apart, and after five tries
 hands them to Leon; that is never recorded as not confirmed. Work the judge cannot read at all, work whose lines are no longer at

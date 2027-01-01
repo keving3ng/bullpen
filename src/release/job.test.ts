@@ -1115,6 +1115,36 @@ test('BULLPEN-845: at release, a missing part returns the ticket and an unreache
   assert.equal(h.tickets['BULLPEN-127']?.status, 'done');
 });
 
+function setupWithOneFailedRead(ticketAfter: FakeTicket): ReturnType<typeof setup> {
+  const h = setup({ tickets: { ...ALL_WAITING, 'BULLPEN-127': ticketAfter } });
+  const read = h.deps.workbench.getTicketState;
+  let hasFailed = false;
+  h.deps.workbench.getTicketState = async (id) => {
+    if (id !== 'BULLPEN-127' || hasFailed) return read(id);
+    hasFailed = true;
+    throw new WorkbenchError('unavailable', 503);
+  };
+  return h;
+}
+
+test('BULLPEN-845: a ticket that could not be read for judging at release is judged again later, and a security or held one keeps its own wait', async () => {
+  const cases: Array<[string, string[], string | undefined, string]> = [
+    ['plain', [], SECOND_CHECK_ACTION, 'done'],
+    ['security', ['security'], SECOND_AGENT_ACTION, 'blocked'],
+    ['held', ['hold'], WAITING.blocker?.resolutionAction, 'blocked'],
+  ];
+  for (const [name, labels, action, later] of cases) {
+    const h = setupWithOneFailedRead({ ...WAITING, labels });
+    await h.beats(2);
+    const parked = h.tickets['BULLPEN-127'];
+    assert.deepEqual([parked?.status, parked?.blocker?.resolutionAction], ['blocked', action], `${name}: ${parked?.blocker?.reason ?? ''}`);
+    h.clock.base = HEAD;
+    h.clock.now = new Date(h.clock.now.getTime() + CHECK_SPACING_MS);
+    await h.beats(1);
+    assert.equal(h.tickets['BULLPEN-127']?.status, later, name);
+  }
+});
+
 test('BULLPEN-711: a release question Kevin was asked says why it left his list when its work waits for a second check', async () => {
   const asked: FakeTicket = { status: 'blocked', blocker: { cause: 'user_input', reason: "self-deploy waiting for Kevin's approval (keg-stamper): 1234", resolutionOwner: 'user' } };
   const h = setup({

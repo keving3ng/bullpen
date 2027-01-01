@@ -2,15 +2,13 @@ import type { DatabaseSync } from 'node:sqlite';
 import { NEXT_AGENT_NOTE } from '../clients/comment-parts.js';
 import type { ConfirmedTickets, LiveReleaseRecorder, TicketState, WorkbenchClient } from '../clients/workbench.js';
 import { errorMessage } from '../errors.js';
-import { isMarkedHeld } from '../kevin-hold.js';
 import { whenOnKevinsList, withdrawnBecause } from '../off-kevin-list.js';
 import { secondCheckBlocker, waitsOnSecondCheck } from '../second-agent.js';
 import { appendEvent } from '../store/events.js';
-import { activeHold } from '../store/holds.js';
 import type { Redactor } from '../store/redact.js';
 import { fenceUntrusted } from '../untrusted.js';
-import { writeBack } from './close.js';
-import type { CloseOutcome } from './close.js';
+import { keepHeldOrSecured, writeBack } from './close.js';
+import type { CloseOutcome, SettleDeps } from './close.js';
 import { confirmTickets, recheckAtSend, staysKevins } from './confirm.js';
 import type { ConfirmDeps, Judgement } from './confirm.js';
 import { recordLive } from './live-record.js';
@@ -81,10 +79,6 @@ function settle(deps: SecondCheckDeps, ticket: string, result: Settled): void {
   record(deps, ticket, { stage: SETTLED, result });
 }
 
-function isHeld(deps: SecondCheckDeps, state: TicketState): boolean {
-  return isMarkedHeld(state) || activeHold(deps.confirm.db, state.ticket.id, deps.confirm.now()) !== undefined;
-}
-
 function closeDeps(deps: SecondCheckDeps): Parameters<typeof writeBack>[0] {
   return { workbench: deps.workbench, isTrusted: deps.confirm.isTrusted, redact: (text) => deps.redactor.redact(text) };
 }
@@ -123,11 +117,12 @@ async function queueCheck(deps: SecondCheckDeps, state: TicketState): Promise<st
   return 'for a second check';
 }
 
-async function settleAfterRelease(deps: SecondCheckDeps, ticket: string, missing: string | undefined): Promise<string> {
+async function settleAfterRelease(deps: SecondCheckDeps, release: SettleDeps, ticket: string, missing: string | undefined): Promise<string> {
   const state = await deps.workbench.getTicketState(ticket);
   if (!(await deps.confirm.isTrusted(state.ticket))) return 'untrusted';
   if (!deps.confirm.waits(state)) return state.ticket.status;
-  if (isHeld(deps, state)) return 'on hold';
+  const kept = await keepHeldOrSecured(release, state);
+  if (kept !== undefined) return kept;
   return missing === undefined ? queueCheck(deps, state) : returnUnfinished(deps, state, missing);
 }
 
@@ -135,11 +130,11 @@ export function unsettledByRelease({ notReached, shortfalls }: Judgement): strin
   return [...notReached, ...Object.keys(shortfalls).filter((ticket) => shortfalls[ticket]?.kind === 'missing')];
 }
 
-export async function settleUnconfirmed(deps: SecondCheckDeps, judgement: Judgement, outcome: CloseOutcome): Promise<void> {
+export async function settleUnconfirmed(deps: SecondCheckDeps, release: SettleDeps, judgement: Judgement, outcome: CloseOutcome): Promise<void> {
   for (const ticket of unsettledByRelease(judgement)) {
     const shortfall = judgement.shortfalls[ticket];
     try {
-      outcome.skipped.push({ ticket, status: await settleAfterRelease(deps, ticket, shortfall?.kind === 'missing' ? shortfall.why : undefined) });
+      outcome.skipped.push({ ticket, status: await settleAfterRelease(deps, release, ticket, shortfall?.kind === 'missing' ? shortfall.why : undefined) });
     } catch (error) {
       outcome.failed.push({ ticket, message: deps.redactor.redact(errorMessage(error)) });
     }

@@ -13,6 +13,7 @@ const JUDGED_AT_ONCE = 4;
 const JUDGING_LIMIT_MS = 5 * 60_000;
 const JUDGING_OVER = 'the time allowed for judging this release ran out before this ticket was judged';
 const SECURITY_WORD = 'security';
+const UNREAD: Shortfall = { kind: 'later', why: 'the ticket could not be read' };
 
 export interface Judgement {
   confirmed: ConfirmedTickets;
@@ -67,25 +68,33 @@ export function staysKevins(deps: ConfirmDeps, state: TicketState): boolean {
   return isMarkedHeld(state) || activeHold(deps.db, id, deps.now()) !== undefined || kevinHasSay(deps.db, id);
 }
 
-async function stateIfEligible(deps: ConfirmDeps, ticket: string): Promise<TicketState | undefined> {
+type Eligibility = { kind: 'eligible'; state: TicketState } | { kind: 'ineligible' | 'unread' };
+
+async function eligibilityOf(deps: ConfirmDeps, ticket: string): Promise<Eligibility> {
   try {
     const state = await deps.workbench.getTicketState(ticket);
-    if (!deps.waits(state) || staysKevins(deps, state) || !(await deps.isTrusted(state.ticket))) return undefined;
-    return state;
+    if (!deps.waits(state) || staysKevins(deps, state) || !(await deps.isTrusted(state.ticket))) return { kind: 'ineligible' };
+    return { kind: 'eligible', state };
   } catch (error) {
     deps.warn(ticket, errorMessage(error));
-    return undefined;
+    return { kind: 'unread' };
   }
 }
 
-async function eligibleTickets(deps: ConfirmDeps, tickets: readonly string[]): Promise<Array<[string, AskedTicket]>> {
-  const eligible: Array<[string, AskedTicket]> = [];
+interface Candidates {
+  eligible: Array<[string, AskedTicket]>;
+  unread: string[];
+}
+
+async function candidatesOf(deps: ConfirmDeps, tickets: readonly string[]): Promise<Candidates> {
+  const candidates: Candidates = { eligible: [], unread: [] };
   for (const ticket of tickets) {
-    const state = await stateIfEligible(deps, ticket);
-    const asked = state === undefined ? undefined : askedOf(state.ticket);
-    if (asked !== undefined) eligible.push([ticket, asked]);
+    const eligibility = await eligibilityOf(deps, ticket);
+    if (eligibility.kind === 'unread') candidates.unread.push(ticket);
+    const asked = eligibility.kind === 'eligible' ? askedOf(eligibility.state.ticket) : undefined;
+    if (asked !== undefined) candidates.eligible.push([ticket, asked]);
   }
-  return eligible;
+  return candidates;
 }
 
 async function judgeInTime(deps: ConfirmDeps, judge: CloseJudge, common: Pick<JudgeRequest, 'seedDir' | 'head' | 'shipped' | 'released'>, eligible: ReadonlyArray<[string, AskedTicket]>): Promise<Judgement> {
@@ -114,7 +123,7 @@ async function judgeInTime(deps: ConfirmDeps, judge: CloseJudge, common: Pick<Ju
   return { confirmed, notReached, shortfalls };
 }
 
-async function judgeAll(deps: ConfirmDeps, judge: CloseJudge, row: ReleaseRow, eligible: ReadonlyArray<[string, AskedTicket]>): Promise<Judgement> {
+async function judgeWithBundle(deps: ConfirmDeps, judge: CloseJudge, row: ReleaseRow, eligible: ReadonlyArray<[string, AskedTicket]>): Promise<Judgement> {
   const bundle = await deps.mainBundle();
   try {
     return await judgeInTime(deps, judge, { seedDir: bundle.dir, head: row.head, shipped: new Set([row.head, ...row.commits]), released: releasedCommits(deps.db) }, eligible);
@@ -123,24 +132,30 @@ async function judgeAll(deps: ConfirmDeps, judge: CloseJudge, row: ReleaseRow, e
   }
 }
 
-export async function confirmTickets(deps: ConfirmDeps, row: ReleaseRow): Promise<Judgement> {
-  const { judge } = deps;
-  if (judge === undefined) return { confirmed: {}, notReached: [], shortfalls: {} };
-  const eligible = await eligibleTickets(deps, row.closable);
+async function judgeAll(deps: ConfirmDeps, judge: CloseJudge, row: ReleaseRow, eligible: ReadonlyArray<[string, AskedTicket]>): Promise<Judgement> {
   if (eligible.length === 0) return { confirmed: {}, notReached: [], shortfalls: {} };
   try {
-    return await judgeAll(deps, judge, row, eligible);
+    return await judgeWithBundle(deps, judge, row, eligible);
   } catch (error) {
     deps.warn(undefined, errorMessage(error));
     return { confirmed: {}, notReached: eligible.map(([ticket]) => ticket), shortfalls: {} };
   }
 }
 
+export async function confirmTickets(deps: ConfirmDeps, row: ReleaseRow): Promise<Judgement> {
+  const { judge } = deps;
+  if (judge === undefined) return { confirmed: {}, notReached: [], shortfalls: {} };
+  const { eligible, unread } = await candidatesOf(deps, row.closable);
+  const { confirmed, notReached, shortfalls } = await judgeAll(deps, judge, row, eligible);
+  const unreadShortfalls = Object.fromEntries(unread.map((ticket) => [ticket, UNREAD]));
+  return { confirmed, notReached: [...notReached, ...unread], shortfalls: { ...shortfalls, ...unreadShortfalls } };
+}
+
 export async function recheckAtSend(deps: ConfirmDeps, confirmed: ConfirmedTickets): Promise<() => ConfirmedTickets> {
   const fresh: Array<[string, TicketState]> = [];
   for (const ticket of Object.keys(confirmed)) {
-    const state = await stateIfEligible(deps, ticket);
-    if (state !== undefined) fresh.push([ticket, state]);
+    const eligibility = await eligibilityOf(deps, ticket);
+    if (eligibility.kind === 'eligible') fresh.push([ticket, eligibility.state]);
   }
   return () => Object.fromEntries(fresh.filter(([, state]) => !staysKevins(deps, state)).flatMap(([ticket]) => Object.entries(confirmed).filter(([id]) => id === ticket)));
 }
