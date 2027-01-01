@@ -885,6 +885,15 @@ test('BULLPEN-583: a live release offers only trusted tickets blocked on the rel
   }
 });
 
+test('BULLPEN-856: a ticket that stops being trusted after its release started is not offered for closing when the release goes live', async () => {
+  const h = setup({ tickets: { ...ALL_WAITING } });
+  await h.beats(1);
+  assert.deepEqual([h.runs.length, h.records.length], [1, 0]);
+  h.tickets['BULLPEN-127'] = { ...WAITING, createdBy: UNTRUSTED_CREATOR };
+  await h.beats(1);
+  assert.deepEqual(confirmedIn(h.records), ['BULLPEN-94', 'BULLPEN-95']);
+});
+
 test('BULLPEN-488: his tap on "Close them" closes each named ticket whose work is live and reports the rest; nothing else closes anything', async () => {
   const untrusted: FakeTicket = { ...WAITING, createdBy: UNTRUSTED_CREATOR };
   const tickets: Record<string, FakeTicket> = { 'BULLPEN-94': WAITING, 'BULLPEN-95': untrusted, 'BULLPEN-127': { ...untrusted, labels: ['security'] }, 'BULLPEN-128': untrusted, 'BULLPEN-129': untrusted, 'BULLPEN-130': untrusted };
@@ -3504,8 +3513,8 @@ test('BULLPEN-749: an unreadable saved urgent state confirms nothing, and an ord
   }
 });
 
-test('BULLPEN-751: a superseded commit that is not live is submitted again; a rejected or rolled back one is not', async () => {
-  const cases: Array<[string, number]> = [['superseded', 1], ['rejected', 0], ['rolled_back', 0]];
+test('BULLPEN-751, BULLPEN-856: a superseded or failed commit that is not live is submitted again; a rejected or rolled back one is not', async () => {
+  const cases: Array<[string, number]> = [['superseded', 1], ['failed', 1], ['rejected', 0], ['rolled_back', 0]];
   for (const [state, submissions] of cases) {
     const h = setup({ kegRows: [row(state, START.getTime() - HOUR_MS, { commitSha: HEAD })] });
     await h.beats(2);

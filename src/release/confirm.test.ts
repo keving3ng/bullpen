@@ -12,7 +12,7 @@ import type { QueryFn } from '../leon/agent.js';
 import { openDatabase } from '../store/db.js';
 import { appendEvent } from '../store/events.js';
 import { Redactor } from '../store/redact.js';
-import { confirmTickets } from './confirm.js';
+import { confirmTickets, recheckAtSend } from './confirm.js';
 import type { ConfirmDeps, Judgement } from './confirm.js';
 import type { ReleaseRow } from './store.js';
 import { waitsOnRelease } from './close.js';
@@ -66,6 +66,20 @@ test('BULLPEN-583: a rewritten or retyped ticket, or one Kevin named in a messag
   appendEvent(run.db, new Redactor(), { actor: 'kevin', kind: 'message', payload: { text: 'Hold BULLPEN-94/95 for me.' } });
   appendEvent(run.db, new Redactor(), { actor: 'kevin', kind: 'message', payload: { text: 'Leave bullpen 93 and 96 open.' } });
   assert.deepEqual(await run.confirm(), ['BULLPEN-1', 'BULLPEN-60']);
+});
+
+test('BULLPEN-856: a ticket that is not trusted is never judged, and one that stops being trusted after it was judged is not sent', async () => {
+  const judged: string[] = [];
+  const run = setup({ 'BULLPEN-1': {}, 'BULLPEN-2': { created_by: 'stranger', text_edited_by: 'stranger' }, 'BULLPEN-3': {} }, async ({ ticket }) => {
+    judged.push(ticket);
+    return DELIVERED;
+  });
+  run.deps.isTrusted = async ({ createdBy }) => createdBy === 'human';
+  const { confirmed } = await run.judgement();
+  assert.deepEqual([judged, Object.keys(confirmed)], [['BULLPEN-1', 'BULLPEN-3'], ['BULLPEN-1', 'BULLPEN-3']]);
+  run.deps.isTrusted = async ({ id }) => id === 'BULLPEN-1';
+  const atSend = await recheckAtSend(run.deps, confirmed);
+  assert.deepEqual(Object.keys(atSend()), ['BULLPEN-1']);
 });
 
 function waitingTickets(count: number): Record<string, Record<string, unknown>> {
