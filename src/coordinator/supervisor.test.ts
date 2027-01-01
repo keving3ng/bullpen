@@ -82,6 +82,7 @@ test('happy path → ticket done with evidence, events run_start…done…run_en
     'claude-opus-5-6',
     '--effort', 'medium',
     '--fallback-model', 'claude-opus-5-5',
+    '--disallowedTools', 'CronCreate,CronDelete,CronList,ScheduleWakeup,PushNotification,RemoteTrigger,ListAgents,SendMessage,EnterWorktree,ExitWorktree,SavePlugin,Workflow',
     '--strict-mcp-config',
     '--settings',
     '{"fastMode":false}',

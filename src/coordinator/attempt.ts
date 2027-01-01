@@ -26,11 +26,15 @@ export interface ChildExit {
 
 export const SIGNAL_EXIT_CODE = -1;
 const CLAUDE_BINARY = 'claude';
+const UNUSED_TOOLS: readonly string[] = [
+  'CronCreate', 'CronDelete', 'CronList', 'ScheduleWakeup', 'PushNotification', 'RemoteTrigger',
+  'ListAgents', 'SendMessage', 'EnterWorktree', 'ExitWorktree', 'SavePlugin', 'Workflow',
+];
 export const MAX_STDERR_CHARS = 2_000;
 
 export function buildClaudeArgs(prompt: string, model: string, opts?: { maxBudgetUsd?: number; extraArgs?: readonly string[] }): string[] {
   const setting = { model, effort: coordinatorEffort(model) };
-  const args = ['-p', prompt, '--output-format', 'stream-json', '--verbose', '--permission-mode', 'bypassPermissions', '--model', setting.model, '--effort', setting.effort, ...fallbackArgs(setting.model), '--strict-mcp-config', ...(opts?.extraArgs ?? [])];
+  const args = ['-p', prompt, '--output-format', 'stream-json', '--verbose', '--permission-mode', 'bypassPermissions', '--model', setting.model, '--effort', setting.effort, ...fallbackArgs(setting.model), '--disallowedTools', UNUSED_TOOLS.join(','), '--strict-mcp-config', ...(opts?.extraArgs ?? [])];
   if (opts?.maxBudgetUsd === undefined) return args;
   return [...args, '--max-budget-usd', String(opts.maxBudgetUsd)];
 }

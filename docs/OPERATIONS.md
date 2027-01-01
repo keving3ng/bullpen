@@ -3763,7 +3763,8 @@ so one command cannot starve the container.
   is: a shell, a process that exec'd in place, or an orphan that outlived its shell. Coordinators are started with
   `--strict-mcp-config` and no `--mcp-config` (`buildClaudeArgs` in `src/coordinator/attempt.ts`). No MCP server from a
   repo's `.mcp.json` or any settings file is started, so `claude` has no long-lived children that the limit would stop
-  by mistake.
+  by mistake. `--disallowedTools` leaves out the scheduling, messaging, worktree, plugin and Workflow tools
+  (`UNUSED_TOOLS` in the same file, BULLPEN-703).
 - **Memory.** All coordinator process trees together (the `claude` processes and orphans included) are summed by
   resident memory. When the total exceeds the cap, the command using the most memory is stopped, but only if it holds
   at least 256 MiB. Only one command is stopped per pass, and a command that is already being stopped no longer counts

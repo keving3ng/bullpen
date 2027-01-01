@@ -46,6 +46,16 @@ test('BULLPEN-70: coordinators start no MCP servers (--strict-mcp-config, no --m
   assert.equal(args.includes('--mcp-config'), false);
 });
 
+test('BULLPEN-703: a coordinator disallows only the tools no run uses, and the next argument is a flag, so the list ends there', () => {
+  const args = buildClaudeArgs('do it', 'opus');
+  const flag = args.indexOf('--disallowedTools');
+  assert.deepEqual(args[flag + 1]?.split(',').sort(), [
+    'CronCreate', 'CronDelete', 'CronList', 'EnterWorktree', 'ExitWorktree', 'ListAgents',
+    'PushNotification', 'RemoteTrigger', 'SavePlugin', 'ScheduleWakeup', 'SendMessage', 'Workflow',
+  ]);
+  assert.match(args[flag + 2] ?? '', /^--/);
+});
+
 test('BULLPEN-173: a coordinator states its effort (medium on Opus and Sonnet, high on Haiku); Sonnet falls back to the earlier Sonnet', () => {
   const effortOf = (model: string): string | undefined => buildClaudeArgs('do it', model).join(' ').match(/--effort (\w+)/)?.[1];
   assert.deepEqual(['claude-opus-5-6', 'opus', 'haiku', 'claude-haiku-5-5'].map(effortOf), ['medium', 'medium', 'high', 'high']);
