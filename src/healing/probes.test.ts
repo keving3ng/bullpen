@@ -12,7 +12,7 @@ const files = (map: Record<string, string>) => async (path: string): Promise<str
 test('cgroupMemoryUsage: memory.current minus inactive file cache, against memory.max', async () => {
   assert.deepEqual(await cgroupMemoryUsage(files({ 'memory.max': '6442450944\n', 'memory.current': '6000000000\n', 'memory.stat': 'anon 1\ninactive_file 1000000000\nactive_file 5\n' })), { usedBytes: 5_000_000_000, limitBytes: 6_442_450_944 });
   assert.equal(await cgroupMemoryUsage(files({ 'memory.max': 'max\n', 'memory.current': '1' })), undefined, 'no limit');
-  assert.deepEqual(await cgroupMemoryUsage(files({ 'memory.max': '100', 'memory.current': '90' })), { usedBytes: 90, limitBytes: 100 }, 'no memory.stat');
+  assert.deepEqual(await cgroupMemoryUsage(files({ 'memory.max': '100', 'memory.current': '90', 'memory.stat': 'inactive_file 0\n' })), { usedBytes: 90, limitBytes: 100 }, 'no file cache');
 });
 
 test('BULLPEN-737: a memory or disk reading that fails or makes no sense is an error, never an empty answer', async () => {
@@ -24,6 +24,22 @@ test('BULLPEN-737: a memory or disk reading that fails or makes no sense is an e
     ['missing volume', () => diskUsage('/definitely/not/here'), /^could not check disk: ENOENT/],
   ];
   for (const [label, read, message] of cases) await assert.rejects(read, { message }, label);
+});
+
+test('BULLPEN-852: a memory.stat that is missing or incomplete is an error, never file cache counted as used memory', async () => {
+  const unusable = /^could not check memory: memory\.stat has no usable inactive_file$/;
+  const cases: Array<[string, Record<string, string>, RegExp]> = [
+    ['no memory.stat', {}, /^could not check memory: ENOENT$/],
+    ['empty', { 'memory.stat': '' }, unusable],
+    ['no inactive_file line', { 'memory.stat': 'anon 1\nactive_file 5\n' }, unusable],
+    ['inactive_file without a value', { 'memory.stat': 'inactive_file \nactive_file 5\n' }, unusable],
+    ['garbled inactive_file', { 'memory.stat': 'inactive_file x\n' }, unusable],
+    ['inactive_file cut off inside its number', { 'memory.stat': 'anon 1\ninactive_file 8' }, unusable],
+    ['inactive_file too large to be a size', { 'memory.stat': 'inactive_file 99999999999999999999\n' }, unusable],
+  ];
+  for (const [label, stat, message] of cases) {
+    await assert.rejects(cgroupMemoryUsage(files({ 'memory.max': '100', 'memory.current': '95', ...stat })), { message }, label);
+  }
 });
 
 test('diskUsage reads the volume of a directory', async () => {

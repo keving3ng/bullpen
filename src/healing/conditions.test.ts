@@ -399,6 +399,27 @@ test('BULLPEN-737: a held memory or disk episode survives a reading that fails, 
   }
 });
 
+test('BULLPEN-852: memory checks that cannot read the file cache stop no command, end no run and hold nothing', async () => {
+  const w = world();
+  const supervisor = new FakeSupervisor(w);
+  supervisor.runs = [activity('run-1')];
+  let commandStops = 0;
+  const guard = Object.assign(new FakeGuard(), {
+    stopLargestCommand: async () => { commandStops += 1; return { runId: 'run-1', pid: 200, rssMiB: 512 }; },
+  });
+  const sizes = new Map([['memory.max', '100'], ['memory.current', '95'], ['memory.stat', 'anon 10\n']]);
+  const healer = healerFor(w, memoryCondition({
+    usage: () => cgroupMemoryUsage(async (path) => sizes.get(path.split('/').at(-1) ?? '') ?? ''),
+    guard, supervisor, retriedBefore: () => false, thresholdPercent: 90, recoverPercent: 80, sustainChecks: 3, cooldownMs: 2 * MINUTE,
+  }));
+  await minutes(w, healer, 6);
+  assert.equal(commandStops, 0);
+  assert.deepEqual(supervisor.ends, []);
+  assert.equal(healer.holdReason(), undefined);
+  const errors = w.events.filter((event) => event.kind === 'error').map((event) => [event.payload['stage'], event.payload['message']]);
+  assert.deepEqual(errors, [['healing_detect', 'could not check memory: memory.stat has no usable inactive_file']]);
+});
+
 test('unreachable: dispatch is held, probes back off, Kevin is alerted once while it stays down and once on recovery', async () => {
   const w = world();
   let workbenchUp = false;

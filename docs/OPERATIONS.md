@@ -3940,7 +3940,8 @@ hard limits (2 h per run, BULLPEN-70's 45 min per command and memory cap, startu
   the heartbeat's) is refused with reason `healing_hold` (a `refused` event naming the condition; repeats are
   counted, not logged, as "Usage pacer" says). The hold lifts by
   itself when the condition clears. A memory or disk reading that fails is not a clear: the hold stays and an `error`
-  event says "could not check memory" or "could not check disk" (BULLPEN-737).
+  event says "could not check memory" or "could not check disk" (BULLPEN-737). A `memory.stat` that cannot be read or has
+  no usable `inactive_file` is such a failed reading too, so it never counts as high memory (BULLPEN-852).
 
 | Condition (`BULLPEN_HEALING_DISABLE` name) | Detected when | Fixes, in order (attempt limit) | Then |
 |---|---|---|---|

@@ -27,10 +27,10 @@ export function cgroupMemoryUsage(read: ReadText = readText): Promise<MemoryUsag
     const current = (await read(`${CGROUP_DIR}/memory.current`)).trim();
     const currentBytes = Number(current);
     if (current === '' || !Number.isSafeInteger(currentBytes)) throw new Error('memory.current is not a size');
-    const stat = await read(`${CGROUP_DIR}/memory.stat`).catch(() => '');
-    const inactiveLine = stat.split('\n').find((line) => line.startsWith('inactive_file '));
-    const inactive = Number(inactiveLine?.split(' ')[1] ?? '0');
-    return { usedBytes: Math.max(0, currentBytes - (Number.isSafeInteger(inactive) ? inactive : 0)), limitBytes };
+    const stat = await read(`${CGROUP_DIR}/memory.stat`);
+    const inactiveBytes = Number(/^inactive_file (\d+)\n/m.exec(stat)?.[1]);
+    if (!Number.isSafeInteger(inactiveBytes)) throw new Error('memory.stat has no usable inactive_file');
+    return { usedBytes: Math.max(0, currentBytes - inactiveBytes), limitBytes };
   });
 }
 
