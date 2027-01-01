@@ -81,6 +81,8 @@ import type { NothingToShip, ReleaseNowStatus, UsageDenial, UsageWait } from './
 import { releaseApproval, untrustedRecommendation } from '../messaging/kevin-format.js';
 import { MAX_REASON_CHARS } from '../selfdeploy/review-record.js';
 import type { LooseningNotice, SwapAnswer } from './live-deploy.js';
+import { TEST_HEADROOM_MIB } from './test-memory.js';
+import type { TestMemory } from './test-memory.js';
 import type { ReviewerRefusal } from '../selfdeploy/reviewer-billing.js';
 import { joinedDecisionLines, kevinDecisionLines, unreadableDecisionsLine } from '../selfdeploy/kevin-decisions.js';
 import { KEVIN_DECISIONS_ENV } from '../selfdeploy/reviewer.js';
@@ -147,6 +149,7 @@ export const RELEASE_WAIT_LIMIT_MS = MAX_RUN_MS + 60 * 60 * 1000;
 export const SWAP_HOLD_CAP_MS = 60 * 60 * 1000;
 export const SPRINT_RELEASE_GAP_MS = 2 * 60 * 60 * 1000;
 export const SHORT_START_WINDOW_MS = 15 * 60 * 1000;
+export const ROOM_WAIT_MS = 30 * 60 * 1000;
 const INTERRUPT_RUNS_AFTER_MS = 30 * 60 * 1000;
 export const STUCK_NOTICE_AFTER_MS = 2 * 60 * 60 * 1000;
 
@@ -280,7 +283,7 @@ export interface ReleaseJobDeps {
   requestPollMs?: number;
   followPollMs?: number;
   onHoldLifted?: () => void;
-  testsBesideRuns?: () => Promise<boolean>;
+  testMemory?: () => Promise<TestMemory>;
   retryInFlight?: (releaseId: string) => boolean;
   notify?: (notice: Notice) => Promise<unknown>;
 }
@@ -462,6 +465,7 @@ export class ReleaseJob {
   private closeRetryId: string | undefined;
   private urgentStop: UrgentStop | undefined;
   private sweptLeftovers = false;
+  private roomSinceMs: number | undefined;
   private beside = false;
   private submitting = false;
   private closing = false;
@@ -485,7 +489,7 @@ export class ReleaseJob {
     if (this.abort.signal.aborted || this.deps.supervisor.activeRuns().length > 0) return;
     this.wakeSwapWait.abort();
     await this.looking;
-    if (this.waiting !== undefined) await this.tick();
+    if (this.waiting !== undefined || this.roomSinceMs !== undefined) await this.tick();
   }
 
   resumeFollow(): void {
@@ -498,6 +502,12 @@ export class ReleaseJob {
     const stoppedHolding = wasHolding && this.holdReason() === undefined;
     if (releaseEnded || stoppedHolding) this.deps.onHoldLifted?.();
     this.watchSwap();
+  }
+
+  async checkTestMemory(): Promise<void> {
+    if (this.abort.signal.aborted || this.roomSinceMs === undefined) return;
+    const holdIsDue = this.waiting === undefined && !this.waitsForRoom();
+    if (holdIsDue || (await this.deps.testMemory?.())?.enough === true) await this.tick();
   }
 
   private watchSwap(): void {
@@ -730,14 +740,15 @@ export class ReleaseJob {
   private async startWhenIdle(): Promise<void> {
     const ready = await this.readyToStart();
     if (ready === undefined) {
-      this.waiting = undefined;
+      this.endWait();
       this.noCredentialHead = undefined;
       return;
     }
-    if (this.urgentStop?.hasWork() !== true && (await this.testsBesideRuns())) {
+    if (await this.testsBesideRuns(ready.head)) {
       await this.startBesideRuns(ready);
       return;
     }
+    if (this.waitsForRoom()) return;
     const waiting = this.waiting ?? { sinceMs: this.deps.now().getTime(), head: ready.head, announced: false };
     waiting.head = ready.head;
     this.waiting = waiting;
@@ -747,7 +758,7 @@ export class ReleaseJob {
       auth = await this.authOrEndWait(ready.head);
       if (auth === undefined) return;
       if (!(await this.hasPlan(ready))) {
-        this.waiting = undefined;
+        this.endWait();
         return;
       }
       if (isUrgent) {
@@ -761,8 +772,28 @@ export class ReleaseJob {
     this.startRelease(ready, auth, false);
   }
 
-  private async testsBesideRuns(): Promise<boolean> {
-    return this.waiting === undefined && (await this.deps.testsBesideRuns?.()) === true;
+  private async testsBesideRuns(head: string): Promise<boolean> {
+    const isUrgent = this.urgentStop?.hasWork() === true || (this.urgentStop !== undefined && this.waiting !== undefined);
+    if (isUrgent || this.deps.testMemory === undefined) return false;
+    const memory = await this.deps.testMemory();
+    if (!memory.enough) this.noteNoRoom(head, memory);
+    return memory.enough;
+  }
+
+  private noteNoRoom(head: string, { freeMiB, problem }: TestMemory): void {
+    if (this.roomSinceMs !== undefined) return;
+    this.roomSinceMs = this.deps.now().getTime();
+    this.event('deploy', { stage: 'release_no_test_memory', head, freeMiB, problem, neededMiB: TEST_HEADROOM_MIB, runs: this.deps.supervisor.activeRuns().map(runRef) });
+  }
+
+  private waitsForRoom(): boolean {
+    if (this.roomSinceMs === undefined || this.waiting !== undefined || this.requested() || this.urgentStop !== undefined) return false;
+    return this.deps.supervisor.activeRuns().length > 0 && this.deps.now().getTime() - this.roomSinceMs < ROOM_WAIT_MS;
+  }
+
+  private endWait(): void {
+    this.waiting = undefined;
+    this.roomSinceMs = undefined;
   }
 
   private async startBesideRuns(ready: ReadyRelease): Promise<void> {
@@ -784,7 +815,7 @@ export class ReleaseJob {
     if (auth !== undefined) return auth;
     this.logNoCredential(head);
     this.lookUsage = usageWaitOf(this.lastAuthDenied ? this.lastDenial : undefined);
-    this.waiting = undefined;
+    this.endWait();
     return undefined;
   }
 
@@ -895,7 +926,7 @@ export class ReleaseJob {
     const waitedMs = this.deps.now().getTime() - sinceMs;
     if (waitedMs < RELEASE_WAIT_LIMIT_MS) return;
     this.event('deploy', { stage: 'release_wait_limit', head, waitedMs, runs: this.deps.supervisor.activeRuns().map(runRef) });
-    this.waiting = undefined;
+    this.endWait();
   }
 
   private async releaseAuth(head: string): Promise<ClaudeAuth | undefined> {
@@ -923,7 +954,7 @@ export class ReleaseJob {
         if (this.urgentStop?.hasListed() === true) this.urgentStop = undefined;
         this.afterRelease();
       });
-    this.waiting = undefined;
+    this.endWait();
   }
 
   private afterRelease(): void {

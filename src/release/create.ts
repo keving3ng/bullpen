@@ -18,7 +18,7 @@ import { landedTickets } from './landed.js';
 import { mainCommitsSince } from './history.js';
 import { ReleaseJob } from './job.js';
 import { listedLiveCommit } from './plan.js';
-import { hasTestMemory } from './test-memory.js';
+import { readTestMemory } from './test-memory.js';
 import { createCloseJudge } from './judge.js';
 import { CREDENTIAL_TTL_SECONDS } from './store.js';
 import type { ReleaseJobDeps, ReleaseKeg } from './job.js';
@@ -129,7 +129,7 @@ export function createReleaseJob(options: ReleaseJobOptions): ReleaseJob | undef
     readRecord: readSelfDeployRecord,
     workspaceIds: () => workspaceIds(config.dataDir),
     removeWorkspace: (releaseId) => removeWorkspace(config.dataDir, releaseId, config.releaseTestUser ?? config.coordUser),
-    ...(config.releaseTestUser === undefined ? {} : { testsBesideRuns: hasTestMemory }),
+    ...(config.releaseTestUser === undefined ? {} : { testMemory: readTestMemory }),
     removeBundle: (bundle) => rmSync(bundle.dir, { recursive: true, force: true }),
     dataDir: config.dataDir,
     notify: options.notify,

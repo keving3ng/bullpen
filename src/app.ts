@@ -1186,6 +1186,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     tz: config.tz,
     now,
     onInterrupted: createInterruptedJobNotice(notifier),
+    everyTick: async () => releaseJob?.checkTestMemory(),
     syncAgenda: createJobAgenda({
       tz: config.tz,
       now,

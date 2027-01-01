@@ -195,6 +195,14 @@ test('run loop ticks and stops on abort', async () => {
   assert.deepEqual(calls, ['morning-brief']);
 });
 
+test('BULLPEN-675: every tick runs the minute check, with no job due', async () => {
+  let checks = 0;
+  const scheduler = new Scheduler({ db: openDatabase(':memory:'), redactor: new Redactor(), tz: TZ, now: at('2026-12-02T12:00:00Z'), runners: {}, everyTick: async () => { checks += 1; } });
+  await scheduler.tick();
+  await scheduler.tick();
+  assert.equal(checks, 2);
+});
+
 test('BULLPEN-184: the run loop survives ticks whose failure cannot be written to the database', async (t) => {
   const printed = t.mock.method(console, 'error', () => undefined);
   const db = openDatabase(':memory:');

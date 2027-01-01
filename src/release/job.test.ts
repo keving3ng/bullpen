@@ -36,9 +36,10 @@ import { upsertHold } from '../store/holds.js';
 import { listEvents } from '../store/events.js';
 import { Redactor } from '../store/redact.js';
 import type { UsageRow } from '../usage/usage-rows.js';
-import { FOLLOW_ERROR_LIMIT_MS, FROZEN_RETRY_MS, MAX_CLOSE_ATTEMPTS, MAX_DEFERRED_TRIES, MAX_RECORD_ATTEMPTS, RELEASE_WAIT_LIMIT_MS, SHORT_START_WINDOW_MS, ReleaseJob, SWAP_HOLD_CAP_MS } from './job.js';
+import { FOLLOW_ERROR_LIMIT_MS, FROZEN_RETRY_MS, MAX_CLOSE_ATTEMPTS, MAX_DEFERRED_TRIES, MAX_RECORD_ATTEMPTS, RELEASE_WAIT_LIMIT_MS, ROOM_WAIT_MS, SHORT_START_WINDOW_MS, ReleaseJob, SWAP_HOLD_CAP_MS } from './job.js';
 import { readReleaseNow } from './now-store.js';
 import type { ReleaseJobDeps } from './job.js';
+import type { TestMemory } from './test-memory.js';
 import type { CloseJudge, Verdict } from './judge.js';
 import { appendEvent } from '../store/events.js';
 import { isReviewerFiled } from '../scheduler/self-start-rule.js';
@@ -142,6 +143,7 @@ interface Setup {
   notes?: { changes: string[]; together?: string; looserRule?: string };
   during?: ((step: 'auth' | 'bundle' | 'run' | 'settle') => void) | undefined;
   beside?: boolean;
+  memory?: TestMemory;
   childDies?: AbortController;
   paused?: { now: boolean };
   revokeFailures?: number;
@@ -176,6 +178,11 @@ function row(state: string, createdAtMs: number, fields: Partial<KegSelfDeployRo
 
 function run(ticketId: string, project: string): RunSummary {
   return { runId: 'r', project, ticket: ticketId, directiveId: 0, status: 'running', server: 'jonas', startedAt: START.toISOString() };
+}
+
+async function waitFor(isReady: () => boolean): Promise<void> {
+  const giveUpAt = Date.now() + SLOW_MACHINE_WAIT_MS;
+  while (!isReady() && Date.now() < giveUpAt) await new Promise((resolve) => setTimeout(resolve, 2));
 }
 
 const DEPLOYING: Record<string, string> = new Proxy({}, { get: () => 'it has started a deploy' });
@@ -232,7 +239,7 @@ function setup(options: Setup = {}) {
   let revokeFailures = options.revokeFailures ?? 0;
   const deps: ReleaseJobDeps = {
     ...(options.followPollMs === undefined ? {} : { followPollMs: options.followPollMs }),
-    ...(options.beside === true ? { testsBesideRuns: async () => true } : {}),
+    ...(options.beside === true ? { testMemory: async () => options.memory ?? { enough: true } } : {}),
     onHoldLifted: () => { lifted.push(clock.now.toISOString()); },
     usageRows: { record: (row) => { usage.push(row); } },
     db, redactor: new Redactor(), now: () => clock.now, kegUrl: 'https://keg.test', tz: 'America/Toronto', projectName: 'bullpen', failoverCaps: { apiCreditMonthlyUsd: 100, openrouterMonthlyUsd: 25 }, dataDir: '/data', stopPollMs: 5, requestPollMs: 5,
@@ -3137,8 +3144,7 @@ test('BULLPEN-675: with a release test user, starts go on while the release is t
     const h = setup(options);
     options.during = (step) => { if (step === 'run') holds.push(h.job.holdReason()); };
     await h.job.tick();
-    const giveUpAt = Date.now() + SLOW_MACHINE_WAIT_MS;
-    while (!h.stages().includes('release_waiting') && Date.now() < giveUpAt) await new Promise((resolve) => setTimeout(resolve, 2));
+    await waitFor(() => h.stages().includes('release_waiting'));
     assert.deepEqual(holds, [undefined], `${name}: starts are not held while the candidate is tested`);
     assert.match(h.job.holdReason() ?? '', /waits for the active runs to end/, `${name}: held once it passed`);
     if (dropped === undefined) {
@@ -3159,6 +3165,67 @@ test('BULLPEN-675: with a release test user, starts go on while the release is t
     assert.ok(h.stages().includes('release_abandoned'), `${name}: the release is abandoned, not refused`);
     assert.equal(h.job.holdReason(), undefined, `${name}: the hold lifts`);
   }
+});
+
+test('BULLPEN-675: too little memory for the release tests holds no start for 30 minutes, and a hold after that ends as soon as there is room', async () => {
+  const cases: Array<[string, number, boolean]> = [
+    ['room comes back before the hold', ROOM_WAIT_MS - 1, false],
+    ['room comes back during the hold', ROOM_WAIT_MS, true],
+  ];
+  for (const [name, shortForMs, held] of cases) {
+    const memory = { enough: false, freeMiB: 900 };
+    const holds: Array<string | undefined> = [];
+    const options: Setup = { activeRuns: [run('T-1', 'overpour')], beside: true, memory, finishesFirst: DEPLOYING };
+    const h = setup(options);
+    options.during = (step) => { if (step === 'run') holds.push(h.job.holdReason()); };
+    await h.job.tick();
+    assert.deepEqual([h.job.holdReason(), h.runs.length], [undefined, 0], `${name}: nothing is held and nothing is tested yet`);
+    h.clock.now = new Date(START.getTime() + shortForMs);
+    await h.job.tick();
+    assert.equal(h.job.holdReason() !== undefined, held, name);
+    const noted = listEvents(h.db, 0, 50).filter((event) => event.payload['stage'] === 'release_no_test_memory').map((event) => [event.payload['freeMiB'], event.payload['neededMiB']]);
+    assert.deepEqual(noted, [[900, 3072]], `${name}: the shortage is recorded once, with its size`);
+    memory.enough = true;
+    await h.job.tick();
+    await waitFor(() => holds.length > 0);
+    assert.deepEqual(holds, [undefined], `${name}: tested beside the run, with starts going on`);
+    assert.equal(h.lifted.length, held ? 1 : 0, `${name}: a lifted hold is announced`);
+    await h.job.stop();
+  }
+});
+
+test('BULLPEN-675: a release short of test memory looks again on the minute check, without a heartbeat', async () => {
+  const memory = { enough: false };
+  const h = setup({ activeRuns: [run('T-1', 'overpour')], beside: true, memory, finishesFirst: DEPLOYING });
+  await h.job.checkTestMemory();
+  assert.deepEqual(h.stages(), [], 'nothing is looked at before a release is short of memory');
+  await h.job.tick();
+  await h.job.checkTestMemory();
+  assert.equal(h.job.holdReason(), undefined);
+  h.clock.now = new Date(START.getTime() + ROOM_WAIT_MS);
+  await h.job.checkTestMemory();
+  assert.match(h.job.holdReason() ?? '', /waits for the active runs to end/, 'the hold begins once 30 minutes are over');
+  memory.enough = true;
+  await h.job.checkTestMemory();
+  await waitFor(() => h.runs.length > 0);
+  assert.equal(h.runs.length, 1, 'the tests start once there is room');
+  await h.job.stop();
+});
+
+test('BULLPEN-675: short of test memory, the release still goes at once when the runs end or /ship now asks', async () => {
+  const active = [run('T-1', 'overpour')];
+  const ended = setup({ activeRuns: active, beside: true, memory: { enough: false } });
+  await ended.job.tick();
+  active.length = 0;
+  await ended.job.runEnded();
+  await ended.job.whenIdle();
+  assert.equal(ended.runs.length, 1, 'the last run ended');
+
+  const asked = setup({ activeRuns: [run('T-1', 'overpour')], beside: true, memory: { enough: false }, finishesFirst: DEPLOYING });
+  await asked.job.tick();
+  await asked.job.requestNow();
+  assert.match(asked.job.holdReason() ?? '', /waits for the active runs to end/, '/ship now does not wait for memory first');
+  await asked.job.stop();
 });
 
 test('BULLPEN-675: short starts are admitted only early in a wait, while a run from before it is still going', async () => {
@@ -3184,8 +3251,7 @@ test('BULLPEN-675: a swap wait that goes wrong is deferred, not retried at once,
     const options: Setup = { activeRuns: active, beside: true, finishesFirst: DEPLOYING, accepted: false, ...extra };
     const h = setup(options);
     await h.job.tick();
-    const giveUpAt = Date.now() + SLOW_MACHINE_WAIT_MS;
-    while (!h.stages().includes('release_waiting') && Date.now() < giveUpAt) await new Promise((resolve) => setTimeout(resolve, 2));
+    await waitFor(() => h.stages().includes('release_waiting'));
     during(h, options);
     active.length = 0;
     await h.job.runEnded();

@@ -1224,11 +1224,18 @@ cannot keep a release waiting for good.
 
 **Testing beside runs (BULLPEN-675).** With `BULLPEN_RELEASE_TEST_UID/GID` set to a user
 that no run uses, the candidate is cloned, installed and tested as that user, and the release does not wait first:
-automatic starts and runs go on while it is tested and reviewed. It does this only when the container's cgroup shows at
-least 3 GiB free; otherwise, and with the setting unset, it waits for runs before testing as described above. The image
+automatic starts and runs go on while it is tested and reviewed. They are held only once the candidate has passed, while
+it waits for runs and swaps. With the setting unset it waits for runs before testing, as described above. The image
 creates that user, `coordrel` (uid 1009), and sets both. The memory of its processes counts toward the command memory
 cap, so run commands are the ones stopped when the total is over it; the guard never stops the release tests.
 
+- The tests need 3 GiB free in the container's cgroup: `memory.max` minus `memory.current`, plus clean file cache
+  (`active_file` and `inactive_file` less `file_dirty` and `file_writeback`), which the kernel drops when a process
+  needs the memory. With less, or when it cannot be read, a `release_no_test_memory` event gives `freeMiB` (or
+  `problem`), and Bullpen looks again every minute while automatic starts go on.
+- The one exception to "held only once it passed": after 30 minutes without room, automatic starts are held so that memory
+  frees up and the release is not put off for good. That hold ends as soon as there is room, and the candidate is then
+  tested beside the remaining runs. If all runs end first, it is tested with starts held. `/ship now` skips the 30 minutes.
 - When the tests and review pass, automatic starts are held, the runs are waited for as above (`/ship now` included),
   and then the same process submits the commit it reviewed, with a newly minted Keg credential. The wait does not count
   toward the 45-minute release limit.

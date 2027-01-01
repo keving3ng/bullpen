@@ -24,6 +24,7 @@ export interface SchedulerDeps {
   tickMs?: number;
   onInterrupted?: (job: Job, fireAt: Date) => Promise<void>;
   syncAgenda?: (runnable: () => Job[]) => Promise<void>;
+  everyTick?: () => Promise<void>;
 }
 
 const SCHEDULER_ACTOR = 'scheduler';
@@ -57,7 +58,7 @@ export class Scheduler {
       const pending = this.handleDue(job, fireAt, now);
       if (pending !== undefined) started.push(pending);
     }
-    await Promise.all([...reports, ...started, this.deps.syncAgenda?.(() => this.runnableJobs())]);
+    await Promise.all([...reports, ...started, this.deps.syncAgenda?.(() => this.runnableJobs()), this.deps.everyTick?.()]);
   }
 
   async run(signal: AbortSignal): Promise<void> {
