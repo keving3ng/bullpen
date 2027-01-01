@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 
-export type PrototypeState = 'active' | 'dropped' | 'released';
+export type PrototypeState = 'active' | 'stopped' | 'dropped' | 'released';
 export type PrototypeBotStatus = 'none' | 'connected' | 'released';
 
 export interface Prototype {

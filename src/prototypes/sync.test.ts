@@ -8,13 +8,14 @@ import type { CreateTicketInput, WorkbenchTicket } from '../clients/workbench.js
 import type { ProjectConfig } from '../config.js';
 import type { Notice } from '../messaging/notifier.js';
 import { openDatabase } from '../store/db.js';
-import { findPrototype, recordPrototypeChange } from '../store/prototypes.js';
+import { findPrototype, listUnackedMessages, recordPrototypeChange } from '../store/prototypes.js';
 import { Redactor } from '../store/redact.js';
 import { recordTicketSummary } from '../store/ticket-summaries.js';
 import { refuseEditedPrototypeTicket } from './approval.js';
 import { briefHash } from './brief.js';
 import type { PrototypeBrief } from './brief.js';
 import { workbenchProjectFor } from './project.js';
+import { handlePrototypeReply } from './replies.js';
 import { syncPrototypes } from './sync.js';
 
 const BRIEF: PrototypeBrief = { does: 'log meals', leaves_out: 'login', stack: 'node-sqlite', effort: '3 tickets' };
@@ -243,4 +244,46 @@ test('BULLPEN-197: a finished prototype ticket that cannot be read at its check 
   app.advance(120);
   for (let pass = 0; pass < 3; pass += 1) await app.sync();
   assert.equal(app.reads.filter((id) => id === 'P-1').length, 1);
+});
+
+test('BULLPEN-847: a change asked of a stopped prototype files nothing and says it is stopped, until Keg runs it again', async () => {
+  const app = setup();
+  const changes: string[] = [];
+  const dropped: string[] = [];
+  const decisions: ('confirm' | 'file')[] = ['confirm', 'file'];
+  let count = 0;
+  const reply = async (text: string): Promise<string | undefined> => {
+    count += 1;
+    const outcome = await handlePrototypeReply({
+      db: app.db, redactor: new Redactor(), now: () => new Date('2026-12-08T10:00:00Z'), ownerId: 1,
+      workbench: { createTicket: async (input) => {
+        changes.push(input.title);
+        return { id: `C-${changes.length}` } as WorkbenchTicket;
+      } },
+      keep: async () => undefined,
+      drop: async (name) => void dropped.push(name),
+      route: async () => ({ action: decisions.shift() ?? 'file', reply: 'A chart.', title: 'Add a chart' }),
+      facts: async () => [],
+    }, { id: `1:${count}`, prototype: 'gut-check', text, from: 1 });
+    assert.equal(outcome.kind, 'done', text);
+    return listUnackedMessages(app.db, 'gut-check', 100).at(-1)?.text;
+  };
+  const become = async (state: string): Promise<void> => {
+    app.list([record('gut-check', { state })]);
+    await app.sync();
+  };
+  await become('active');
+  await reply('chart?');
+  await become('stopped');
+  for (const text of ['yes', 'add a chart']) assert.match(await reply(text) ?? '', /^gut-check is stopped, so nothing was filed\./, text);
+  assert.deepEqual(changes, []);
+  await become('active');
+  assert.match(await reply('add a chart') ?? '', /^Filed a change/);
+  assert.deepEqual(changes, ['add a chart']);
+  await become('stopped');
+  await reply('drop');
+  await reply('yes');
+  assert.deepEqual(dropped, ['gut-check'], 'a stopped prototype can still be dropped');
+  await become('archived');
+  assert.equal(findPrototype(app.db, 'gut-check')?.state, 'dropped');
 });

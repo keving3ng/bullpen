@@ -3343,7 +3343,9 @@ event. For a prototype bot, keep, drop and thanks are still handled in code; a c
 no works the same (table `router_pending`, one per bot, forgotten after a day, and cleared only once the yes has
 filed it). A reply may name its sender in
 `from`; a reply from anyone but `TELEGRAM_OWNER_ID` is ignored with no answer (`telegram_rejected`, stage
-`prototype_reply_sender`). A reply without `from` is refused (HTTP 422) and logged the same way (BULLPEN-799). `drop` asks yes or no first and drops only on the yes. A ticket's title is always Kevin's own
+`prototype_reply_sender`). A reply without `from` is refused (HTTP 422) and logged the same way (BULLPEN-799). `drop` asks yes or no first and drops only on the yes. While Keg
+reports the prototype as `stopped`, a change or a yes to an earlier change files nothing and the answer says it is
+stopped; keep and drop still work, and botkit's outbox still lists it as `active` so its bot stays (BULLPEN-847). A ticket's title is always Kevin's own
 words, never the model's (it has read untrusted facts and a title is not fenced). Any message that is not a yes or no
 clears a waiting confirm. In a topic, a router or reply failure is logged (`topic_route`) and the message takes the
 capture path as before.

@@ -12,7 +12,7 @@ import { createMessageRouter } from '../message-router.js';
 import { routerFacts } from '../router-facts.js';
 import type { ProjectConfig } from '../config.js';
 import { openDatabase } from '../store/db.js';
-import { isPrototypeChange, queuePrototypeMessage, savePrototype } from '../store/prototypes.js';
+import { isPrototypeChange, queuePrototypeMessage, savePrototype, setPrototypeState } from '../store/prototypes.js';
 import { Redactor } from '../store/redact.js';
 
 const TOKEN = 'botkit-secret-value';
@@ -139,9 +139,11 @@ test('keep, drop and thanks file no ticket', async () => {
 test('stage messages wait for a connected bot and leave the outbox once acked; a released dropped one leaves it', async () => {
   const app = await setup();
   queuePrototypeMessage(app.db, 'gut-check', 'first version is up', NOW);
-  const outbox = async () => (await app.call('outbox')).body['prototypes'] as { name: string; messages: { id: string }[] }[];
+  const outbox = async () => (await app.call('outbox')).body['prototypes'] as { name: string; state: string; messages: { id: string }[] }[];
   assert.deepEqual((await outbox()).map((p) => [p.name, p.messages.length]), [['gut-check', 0], ['old-one', 0]]);
   await app.call('bot', { prototype: 'gut-check', status: 'connected' });
+  setPrototypeState(app.db, 'gut-check', 'stopped');
+  assert.deepEqual((await outbox()).map((p) => [p.state, p.messages.length]), [['active', 1], ['dropped', 0]], 'BULLPEN-847: a stopped prototype keeps its bot');
   const id = (await outbox())[0]?.messages[0]?.id;
   await app.call('ack', { messages: [id], bot_proposals: [] });
   await app.call('bot', { prototype: 'old-one', status: 'released' });

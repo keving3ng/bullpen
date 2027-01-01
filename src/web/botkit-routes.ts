@@ -76,7 +76,7 @@ function outbox(deps: BotkitRouteDeps): Record<string, unknown> {
     .filter((prototype) => prototype.state !== 'released')
     .map((prototype) => ({
       name: prototype.name,
-      state: prototype.state,
+      state: prototype.state === 'stopped' ? 'active' : prototype.state,
       messages: prototype.botStatus === 'connected' ? listUnackedMessages(deps.db, prototype.name, MAX_MESSAGES_PER_PROTOTYPE) : [],
     }));
   const botProposals = listUnackedBotProposals(deps.db, MAX_BOT_PROPOSALS)

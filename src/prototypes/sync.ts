@@ -178,9 +178,8 @@ async function applyRecord(deps: PrototypeSyncDeps, record: PrototypeRecord, own
   if (record.state === 'expired') await tellOnce(deps, record.name, key, `${record.name}: the approval ran out. Ask again if you still want it.`);
   if (record.state === 'failed') await tellOnce(deps, record.name, key, `${record.name}: setting it up failed at "${record.error?.step ?? 'an unknown step'}". Nothing was left behind.`);
   const known = findPrototype(deps.db, record.name);
-  if (record.state === 'archived' && known?.state === 'active') {
-    setPrototypeState(deps.db, record.name, 'dropped');
-  }
+  if (record.state === 'stopped' && known?.state === 'active') setPrototypeState(deps.db, record.name, 'stopped');
+  if (record.state === 'archived' && (known?.state === 'active' || known?.state === 'stopped')) setPrototypeState(deps.db, record.name, 'dropped');
 }
 
 export async function syncPrototypes(deps: PrototypeSyncDeps): Promise<void> {

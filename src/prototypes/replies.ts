@@ -122,9 +122,15 @@ async function answerClosedQuestion(deps: PrototypeReplyDeps, prototype: Prototy
 async function routeChange(deps: PrototypeReplyDeps, prototype: Prototype, reply: PrototypeReply): Promise<Answer> {
   const place = `proto:${prototype.name}`;
   const pending = pendingChange(deps.db, place, deps.now());
-  if (pending !== undefined && !isConfirmStillLast(deps.db, prototype.name, pending)) return answerClosedQuestion(deps, prototype, reply);
-  const yesNo = pending === undefined ? undefined : confirmAnswer(reply.text);
-  if (pending !== undefined && yesNo !== undefined && isDropChange(pending)) {
+  const isOpen = pending !== undefined && isConfirmStillLast(deps.db, prototype.name, pending);
+  const yesNo = isOpen ? confirmAnswer(reply.text) : undefined;
+  const answersDrop = isOpen && yesNo !== undefined && isDropChange(pending);
+  if (prototype.state === 'stopped' && !answersDrop) {
+    clearPendingChange(deps.db, place);
+    return { text: `${prototype.name} is stopped, so nothing was filed. Send the change again once it is running, or say drop.` };
+  }
+  if (pending !== undefined && !isOpen) return answerClosedQuestion(deps, prototype, reply);
+  if (answersDrop) {
     if (yesNo === 'yes') await deps.drop(prototype.name);
     clearPendingChange(deps.db, place);
     return { text: yesNo === 'no' ? 'OK, keeping it for now.' : 'Dropped. The data is kept for a while, so you can still bring it back.' };
@@ -171,7 +177,7 @@ async function handleOnce(deps: PrototypeReplyDeps, reply: PrototypeReply): Prom
     return reply.from === undefined ? { kind: 'refused', reason: 'the reply names no sender' } : { kind: 'done' };
   }
   const prototype = findPrototype(deps.db, reply.prototype);
-  if (prototype === undefined || prototype.state !== 'active') return { kind: 'refused', reason: 'no active prototype by that name' };
+  if (prototype === undefined || (prototype.state !== 'active' && prototype.state !== 'stopped')) return { kind: 'refused', reason: 'no active prototype by that name' };
   if (reply.text.trim() === '') return { kind: 'refused', reason: 'empty message' };
   const answer = await runCommand(deps, prototype, reply);
   recordReplyHandled(deps.db, reply.id, prototype.name, deps.now());
