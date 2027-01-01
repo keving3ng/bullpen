@@ -238,7 +238,9 @@ test('BULLPEN-791: a daily update Telegram refuses for 23 hours is given up, and
   h.setDown(true);
   await app.brief(TUESDAY);
   await resendEveryMinute(app.notifier, 40);
-  assert.equal(app.db.prepare('SELECT unsent FROM decision_summary').get()?.['unsent'], 1, 'still trying on the first day');
+  h.setNow(new Date(TUESDAY.getTime() + 23 * 60 * MINUTE_MS - 1));
+  await resendEveryMinute(app.notifier, 1);
+  assert.equal(app.db.prepare('SELECT unsent FROM decision_summary').get()?.['unsent'], 1, 'still trying just before 23 hours are over');
   h.setNow(new Date(TUESDAY.getTime() + 23 * 60 * MINUTE_MS));
   assert.equal(await resendEveryMinute(app.notifier, 1), 1);
   assert.equal(app.db.prepare('SELECT 1 FROM decision_summary').get(), undefined);
@@ -255,7 +257,9 @@ test('BULLPEN-791: the note about waiting decisions is never given up; a day of 
   h.setDown(true);
   h.setNow(new Date('2026-12-02T14:00:00Z'));
   assert.equal(await resendEveryMinute(app.notifier, 40), 40);
-  assert.equal(errorsAt(app.db, 'notice_still_trying'), 0);
+  h.setNow(new Date(Date.parse('2026-12-03T14:00:00Z') - 1));
+  await resendEveryMinute(app.notifier, 1);
+  assert.equal(errorsAt(app.db, 'notice_still_trying'), 0, 'not recorded just before a day is over');
   h.setNow(new Date('2026-12-03T14:00:00Z'));
   await resendEveryMinute(app.notifier, 1);
   assert.equal(errorsAt(app.db, 'notice_still_trying'), 1);

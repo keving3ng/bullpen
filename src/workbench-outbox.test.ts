@@ -42,7 +42,10 @@ test('BULLPEN-791: a post Workbench never takes is given up after 7 days and sai
     await h.flushTimes(TRIES_BEFORE_TIME_COUNTS);
     assert.deepEqual([h.told, waiting.has('bad')], [[], true], `${answer}: many tries on one day are not enough`);
     assert.deepEqual(sent, answer === 'kept' ? ['good'] : [], `${answer}: only a post without an answer ends the pass`);
-    h.clock.at += 7 * DAY_MS;
+    h.clock.at = START + 7 * DAY_MS - 1;
+    await h.outbox.flush();
+    assert.deepEqual([h.told, waiting.has('bad')], [[], true], `${answer}: it is still tried just before 7 days are over`);
+    h.clock.at = START + 7 * DAY_MS;
     await h.outbox.flush();
     assert.deepEqual([h.told, [...waiting], sent], [['the bad one'], [], ['good']], answer);
   }
