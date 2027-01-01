@@ -28,6 +28,8 @@ import { canJoinNextWake, withPendingChanges } from './wake-batching.js';
 import type { JobRunner, JobRunResult } from './scheduler.js';
 import { errorMessage, isRecord } from '../errors.js';
 import { SerialQueue, sleep, sleepUnlessAborted } from '../async.js';
+import { LOOP_TRACE, ownCpu } from '../trace/spans.js';
+import type { Tracer } from '../trace/spans.js';
 import { localRuns, overallFull, repoFull } from '../repo-limit.js';
 import { RELEASE_STOP_OUTCOME } from '../run-outcomes.js';
 import { foreignClaimsLines, readForeignClaims } from '../leon/foreign-claims.js';
@@ -69,6 +71,7 @@ export interface HeartbeatDeps extends ReadyCandidateDeps {
   dispatchDebounceMs?: number;
   awaitsRestartLook?: boolean;
   skipUsageProbe?: true;
+  trace?: Tracer;
 }
 
 export interface AutoStart {
@@ -937,21 +940,25 @@ function hasNewsForLeon(deps: HeartbeatDeps, changes: readonly HeartbeatChange[]
   return changes.some((change) => !handled.includes(change.kind));
 }
 
+function timed<T>(deps: HeartbeatDeps, step: string, work: () => Promise<T>): Promise<T> {
+  return deps.trace === undefined ? work() : deps.trace(LOOP_TRACE).time(step, work, ownCpu());
+}
+
 async function beat(deps: HeartbeatDeps, options: HeartbeatOptions): Promise<BeatOutcome> {
-  const unblocked = await runUnblockDependencies(deps, options.only);
-  const handoffsEnded = await runHandoffRefresh(deps, options.only);
-  await deps.inferOrdering?.(options.only);
-  await deps.ticketStarts.applyAnswers();
+  const unblocked = await timed(deps, 'unblock', () => runUnblockDependencies(deps, options.only));
+  const handoffsEnded = await timed(deps, 'handoffs', () => runHandoffRefresh(deps, options.only));
+  await timed(deps, 'ordering', async () => deps.inferOrdering?.(options.only));
+  await timed(deps, 'answers', () => deps.ticketStarts.applyAnswers());
   const now = deps.now();
   const previous = readStoredState(deps);
   const skipped = new Map<ProjectConfig, string>();
   const refusals = new Map<string, string>();
-  const { collected, claims } = await collectState(deps, now, previous, skipped, options.only);
-  const started = await autoStart(deps, collected, selectedProjects(deps, options.only), refusals);
+  const { collected, claims } = await timed(deps, 'collect', () => collectState(deps, now, previous, skipped, options.only));
+  const started = await timed(deps, 'start', () => autoStart(deps, collected, selectedProjects(deps, options.only), refusals));
   const p0Beat: P0Beat = { state: collected, skipped, startedTickets: new Set(started.map((run) => run.ticket)), refusals };
   await recordP0Waits(deps, selectedProjects(deps, options.only), p0Beat);
   const next = withoutStartedRepos(deps, collected, started);
-  await askForStarts(deps, collected, selectedProjects(deps, options.only), started);
+  await timed(deps, 'ask', () => askForStarts(deps, collected, selectedProjects(deps, options.only), started));
   const toReport = [...(previous?.unreportedStarts ?? []), ...started];
   const fresh = [
     ...diffSnapshots(previous?.snapshot, next.snapshot),
@@ -964,7 +971,7 @@ async function beat(deps: HeartbeatDeps, options: HeartbeatOptions): Promise<Bea
   const deferred = wanted && options.alwaysWake !== true && canJoinNextWake(changes, snapshot, previous, now);
   const shouldWake = wanted && !deferred;
   const holds = { holds: listActiveHolds(deps.db, now), tz: deps.tz };
-  const wokeLeon = shouldWake ? await wakeLeon(deps, buildWakePrompt(changes, snapshot, options.reason, holds, toReport, claims)) : false;
+  const wokeLeon = shouldWake ? await timed(deps, 'leon', () => wakeLeon(deps, buildWakePrompt(changes, snapshot, options.reason, holds, toReport, claims))) : false;
   const wakeFailed = shouldWake && !wokeLeon;
   const measure = notStartedMeasure(deps, options.only, p0Beat);
   const explained = withNotStartedReasons(next, measure.notStartedTickets ?? {});
@@ -1017,12 +1024,12 @@ async function readyForPass(deps: HeartbeatDeps): Promise<{ ready: ReadyCandidat
 
 async function dispatchReady(deps: HeartbeatDeps): Promise<void> {
   const quiet = withoutUsageProbes(deps);
-  const found = await readyForPass(quiet);
+  const found = await timed(deps, 'collect', () => readyForPass(quiet));
   if (found === undefined) return;
   const now = deps.now();
   const previous = readStoredState(deps);
   const collected: StoredHeartbeat = { snapshot: { ...EMPTY_SNAPSHOT, ready: found.ready }, failures: found.failures, endedBadSince: endedBadCursor(previous, now), at: previous?.at ?? now.toISOString() };
-  const started = await autoStart(quiet, collected, deps.projects, new Map());
+  const started = await timed(deps, 'start', () => autoStart(quiet, collected, deps.projects, new Map()));
   if (started.length === 0 || isStopping(deps)) return;
   const unreported = [...(previous?.unreportedStarts ?? []), ...started];
   saveStoredState(deps.db, stateKeepingChanges(previous, { ...collected, failures: previous?.failures ?? {} }, now, unreported));
@@ -1089,7 +1096,7 @@ export function createHeartbeatRunners(deps: HeartbeatDeps): HeartbeatRunners {
     await runBeat({});
   };
   const lookThenBeat = async (): Promise<JobRunResult> => {
-    await deps.release?.tick();
+    await timed(deps, 'release_look', async () => deps.release?.tick());
     return runBeat({});
   };
   const loggingFailure = async (stage: string, work: () => Promise<unknown>): Promise<void> => {

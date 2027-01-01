@@ -154,6 +154,8 @@ test('BULLPEN-89 (directive #23): the chat stays behind a login; the open page g
     assert.equal((await getJson(h, '/api/chat', true)).status, 200);
     assert.equal((await getJson(h, '/api/history')).status, 401, 'BULLPEN-96: the shipped history is private');
     assert.equal((await getJson(h, '/api/history', true)).status, 200);
+    assert.equal((await getJson(h, '/api/traces')).status, 401, 'BULLPEN-562: the release trace is private');
+    assert.deepEqual((await getJson(h, '/api/traces', true)).body, { releases: [], loop: null });
   }, (db, redactor) => {
     appendEvent(db, redactor, { actor: 'kevin', kind: 'message', payload: { text: 'kevin-words' } });
     appendEvent(db, redactor, { actor: 'leon', kind: 'message', payload: { text: 'leon-words' } });

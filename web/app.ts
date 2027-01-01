@@ -16,7 +16,9 @@ import { renderOverview } from './panels/overview.js';
 import { renderQueue } from './panels/queue.js';
 import { RECENT_EVENTS_SHOWN, renderRecentEvents } from './panels/recent-events.js';
 import { renderScoreboard } from './panels/scoreboard.js';
+import { renderTraces } from './panels/traces.js';
 import { renderServices } from './panels/services.js';
+import { emptyNote } from './panels/table.js';
 import { TabView } from './panels/tabs.js';
 import type { TabSpec } from './panels/tabs.js';
 import { renderUsage } from './panels/usage.js';
@@ -29,6 +31,8 @@ const OVERVIEW_PATH = '/api/overview';
 const OVERVIEW_REFRESH_MS = 10_000;
 const SCOREBOARD_PATH = '/api/history';
 const SCOREBOARD_REFRESH_MS = 10 * 60_000;
+const TRACES_PATH = '/api/traces';
+const SIGNED_OUT_TRACES = 'Open the page from your Telegram /web link to see where release time goes.';
 const HTTP_UNAVAILABLE = 503;
 const DETAILS_CLASS = 'details-on';
 const LOADING_CLASS = 'page-loading';
@@ -76,6 +80,7 @@ interface PageElements {
   chatSection: HTMLElement;
   overview: HTMLElement;
   scoreboard: HTMLElement;
+  traces: HTMLElement;
   detailsSwitch: HTMLElement;
 }
 
@@ -100,6 +105,7 @@ function findElements(): PageElements {
     chatSection: byId('chat-section'),
     overview: byId('overview'),
     scoreboard: byId('scoreboard'),
+    traces: byId('traces'),
     detailsSwitch: byId('details-switch'),
   };
 }
@@ -183,14 +189,28 @@ class BullpenApp {
     replaceContent(this.page.scoreboard, [content]);
   }
 
+  private async refreshTraces(): Promise<void> {
+    if (this.signedIn === false) {
+      replaceContent(this.page.traces, [emptyNote(SIGNED_OUT_TRACES)]);
+      return;
+    }
+    try {
+      replaceContent(this.page.traces, [renderTraces(await getJson(TRACES_PATH))]);
+    } catch (error) {
+      replaceContent(this.page.traces, [emptyNote(isLoginRequired(error) ? SIGNED_OUT_TRACES : `Could not load where release time goes: ${String(error)}`)]);
+    }
+  }
+
   async start(): Promise<void> {
     const overview = this.refreshOverview();
     const scoreboard = overview.then(() => this.refreshScoreboard());
+    const traces = overview.then(() => this.refreshTraces());
     const events = readFirstEvents();
-    await Promise.all([scoreboard, this.loadHistory(events, overview)]);
+    await Promise.all([scoreboard, traces, this.loadHistory(events, overview)]);
     document.body.classList.remove(LOADING_CLASS);
     window.setInterval(() => void this.refreshOverview(), OVERVIEW_REFRESH_MS);
     window.setInterval(() => void this.refreshScoreboard(), SCOREBOARD_REFRESH_MS);
+    window.setInterval(() => void this.refreshTraces(), SCOREBOARD_REFRESH_MS);
     this.stream.start();
   }
 

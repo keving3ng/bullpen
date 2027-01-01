@@ -10,6 +10,7 @@ import { renderJobs } from './panels/jobs.js';
 import { renderQueue } from './panels/queue.js';
 import { renderEventRow } from './panels/recent-events.js';
 import { renderServices } from './panels/services.js';
+import { renderTraces } from './panels/traces.js';
 import { renderUsage } from './panels/usage.js';
 import { allElements, asFake, installFakeDocument } from './testing/fake-dom.js';
 import type { FakeElement } from './testing/fake-dom.js';
@@ -97,6 +98,20 @@ test('untrusted directives are marked visibly; trusted ones are not', () => {
 test('an unapproved job prompt is shown as withheld', () => {
   const node = asFake(renderJobs([{ id: 2, name: 'n', kind: 'prompt', schedule: 's', delivery: 'telegram', active: true, approved: false }]));
   assert.ok(node.textContent.includes('withheld'));
+});
+
+test('BULLPEN-562: a release trace groups waiting and computing bars and says whether to profile', () => {
+  const step = (label: string, kind: string, startMs: number, endMs: number) => ({ label, kind, startMs, endMs });
+  const release = {
+    startMs: 0, endMs: 600_000, changes: 2, totals: { waiting: 450_000, computing: 150_000, unmeasured: 0 }, largest: 'Waiting for agents', profile: 'no', evidence: HOSTILE,
+    steps: [step('Waiting for agents', 'waiting', 150_000, 600_000), step('Running tests', 'computing', 0, 150_000)],
+  };
+  const loop = { windowMs: 3_600_000, busyMs: 60_000, cpuMs: 900, profile: 'no', evidence: '', steps: [{ label: 'Reading tickets', runs: 4, totalMs: 60_000, medianMs: 15_000, longestMs: 20_000, cpuMs: 900 }] };
+  const root = assertShownAsText(renderTraces({ releases: [release], loop }), 'traces');
+  for (const text of ['2 tickets in 10 min', 'Waiting 8 min', 'Computing 3 min', 'not worth taking', 'Between passes 59 min', '900 ms']) assert.ok(root.textContent.includes(text), `${text} in ${root.textContent}`);
+  const bars = allElements(root).filter((element) => element.className.startsWith('trace-bar')).map((element) => [element.className, element.style.left, element.style.width]);
+  assert.deepEqual(bars, [['trace-bar trace--waiting', '25%', '75%'], ['trace-bar trace--computing', '0%', '25%']]);
+  assert.ok(asFake(renderTraces({ releases: [], loop: null })).textContent.includes('No release has gone live yet.'));
 });
 
 test('BULLPEN-684: a tool call row shows its tool and command without the call and run ids', () => {

@@ -16,6 +16,9 @@ import type { Attest } from '../selfdeploy/reviewer-attestation.js';
 import { runAsCoord } from './run-as.js';
 import { untrustedLines } from './untrusted-lines.js';
 import type { TestRun } from './test-failure.js';
+import { runTimed } from './timed-command.js';
+import { UNTRACED } from '../trace/spans.js';
+import type { StepTimer } from '../trace/spans.js';
 
 const RELEASES_DIR_NAME = 'release';
 const CANDIDATE_DIR_NAME = 'candidate';
@@ -83,6 +86,7 @@ export interface ReleaseRunInput {
   culpritFrom?: string | undefined;
   culpritHead?: string | undefined;
   pollIntervalMs?: number;
+  steps?: StepTimer | undefined;
   signal: AbortSignal;
 }
 
@@ -143,18 +147,23 @@ async function sweepProblem({ testUser, sweep = sweepTestUser }: ReleaseRunInput
 export async function runReleaseSelfDeploy(fs: FsOps, input: ReleaseRunInput): Promise<ReleaseRunOutcome> {
   const paths = releasePaths(input.dataDir, input.releaseId);
   const user = input.testUser ?? input.user;
+  const steps = input.steps ?? UNTRACED;
   const unswept = await sweepProblem(input);
   if (unswept !== undefined) return { step: 'sweep', code: 1, output: unswept };
   prepareDir(fs, input, paths, user);
   const base = { ...inheritedEnv(paths.home), ...(input.testUser === undefined ? {} : { TMPDIR: join(paths.candidate, TMP_DIR_NAME) }) };
-  const clone = await runAsCoord(
+  const clone = await runTimed(
+    steps,
+    'copy',
     { args: ['git', 'clone', '--quiet', '--branch', 'main', paths.bundle, paths.repo], cwd: paths.candidate, env: base, timeoutMs: CLONE_TIMEOUT_MS },
     user,
     input.signal,
   );
   if (clone.code !== 0) return { step: 'clone', code: clone.code, output: untrustedLines('clone', clone.output) };
   const gitEnv = inheritedEnv(paths.liveHome);
-  const liveClone = await runAsCoord(
+  const liveClone = await runTimed(
+    steps,
+    'copy',
     { args: ['git', 'clone', '--quiet', '--branch', 'main', input.bundlePath, paths.live], cwd: paths.dir, env: gitEnv, timeoutMs: CLONE_TIMEOUT_MS },
     undefined,
     input.signal,
@@ -162,7 +171,9 @@ export async function runReleaseSelfDeploy(fs: FsOps, input: ReleaseRunInput): P
   if (liveClone.code !== 0) return { step: 'clone', ...liveClone };
   fs.mkdir(join(paths.live, '.git', 'info'), COORD_DIR_MODE);
   fs.writeNewFile(join(paths.live, '.git', 'info', 'attributes'), BINARY_BY_CONTENT_ONLY, COORD_DIR_MODE);
-  const install = await runAsCoord(
+  const install = await runTimed(
+    steps,
+    'install',
     { args: ['npm', 'ci', '--no-audit', '--no-fund'], cwd: paths.repo, env: base, timeoutMs: INSTALL_TIMEOUT_MS },
     user,
     input.signal,
@@ -186,12 +197,13 @@ export async function runReleaseSelfDeploy(fs: FsOps, input: ReleaseRunInput): P
     announceLoosening: input.announceLoosening,
     onReviewed: input.onReviewed,
     onTestsFailed: input.onTestsFailed,
+    steps,
     ...(input.pollIntervalMs === undefined ? {} : { pollIntervalMs: input.pollIntervalMs }),
     signal: input.signal,
   });
   const { culpritFrom, culpritHead } = input;
   if (culpritFrom === undefined || culpritHead === undefined || deploy.code !== EXIT_CHANGE_REFUSED || failedTestFiles(deploy.output).length === 0) return { step: 'self-deploy', ...deploy };
-  const culprit = await findCulprit({
+  const culprit = await steps.time('find_culprit', () => findCulprit({
     trustedDir: paths.live,
     trustedEnv: gitEnv,
     testDir: paths.repo,
@@ -204,7 +216,7 @@ export async function runReleaseSelfDeploy(fs: FsOps, input: ReleaseRunInput): P
     afterCommand: async () => {
       if (input.testUser !== undefined) await (input.sweep ?? sweepTestUser)(input.testUser);
     },
-  }).catch((error: unknown): Culprit => ({ kind: 'unknown', why: errorMessage(error) }));
+  })).catch((error: unknown): Culprit => ({ kind: 'unknown', why: errorMessage(error) }));
   return { step: 'self-deploy', ...deploy, culprit };
 }
 

@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import { recordRework } from '../release/rework.js';
 import assert from 'node:assert/strict';
+import { createTracer, LOOP_TRACE, spansOf } from '../trace/spans.js';
 import { LeonTurnError } from '../leon/agent.js';
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -502,6 +503,16 @@ test('docs gaps come from the optional dep: reported once, fenced as repo text, 
   assert.equal((await runHeartbeat(h.deps)).wokeLeon, false);
   h.deps.docsGaps = async () => { throw new Error('ls-remote failed'); };
   assert.equal((await runHeartbeat(h.deps)).changes.some((change) => change.kind === 'docs_gap'), false);
+});
+
+test('BULLPEN-562: a scheduled heartbeat times the release look and each of its own steps', async () => {
+  const h = harness();
+  h.world.ready = { pour: [ticket('P-1', 'pour')] };
+  h.deps.trace = createTracer(h.deps.db, Date.now, assert.ifError);
+  await createHeartbeatRunners(h.deps).heartbeat({ id: 1, name: 'heartbeat', kind: 'heartbeat', schedule: 'every 30m', prompt: '', delivery: 'none', active: true, directiveId: undefined, lastFireAt: undefined }, DAYTIME_NOW);
+  const spans = spansOf(h.deps.db, LOOP_TRACE);
+  assert.deepEqual(spans.map(({ step }) => step), ['release_look', 'unblock', 'handoffs', 'ordering', 'answers', 'collect', 'start', 'ask', 'leon']);
+  assert.ok(spans.every(({ cpuMs }) => cpuMs !== undefined), 'every step has a processor reading');
 });
 
 test('overnight kickoff wakes Leon with every candidate even when nothing changed', async () => {

@@ -17,6 +17,7 @@ export class FakeElement {
   scrollTop = 0;
   readonly scrollHeight = 0;
   readonly clientHeight = 0;
+  readonly style = { left: '', width: '' };
   childNodes: FakeChild[] = [];
   readonly attributes = new Map<string, string>();
   private readonly listeners = new Map<string, Listener[]>();

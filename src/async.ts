@@ -23,6 +23,13 @@ export function sleepUnlessAborted(ms: number, signal: AbortSignal, keepsProcess
   });
 }
 
+export function everyUntilAborted(ms: number, signal: AbortSignal, work: () => void): void {
+  if (signal.aborted) return;
+  const timer = setInterval(work, ms);
+  timer.unref();
+  signal.addEventListener('abort', () => clearInterval(timer), { once: true });
+}
+
 export async function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
   let timer: NodeJS.Timeout | undefined;
   const deadline = new Promise<never>((_resolve, reject) => {

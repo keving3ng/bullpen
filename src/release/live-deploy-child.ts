@@ -59,7 +59,14 @@ async function runLiveDeploy(input: LiveDeployJob, { runTests, awaitSwap, attest
       testLines.push(untrustedLines('test', redactor.redact(tests.output)));
       return tests.passed;
     },
-    claude: reviewer.run,
+    claude: async (prompt) => {
+      const startMs = Date.now();
+      try {
+        return await reviewer.run(prompt);
+      } finally {
+        void send({ kind: 'answered', startMs, endMs: Date.now() }).catch((error: unknown) => console.error(`review time not sent: ${errorMessage(error)}`));
+      }
+    },
     beforeSubmit: async () => {
       const answer = await awaitSwap();
       signal.throwIfAborted();

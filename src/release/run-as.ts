@@ -11,6 +11,7 @@ export interface CoordCommand {
   cwd: string;
   env: Record<string, string>;
   timeoutMs: number;
+  onStart?: (pid: number) => void;
 }
 
 function keepTail(text: string): string {
@@ -44,6 +45,7 @@ export function runAsCoord(command: CoordCommand, user: CoordUser | undefined, s
       detached: true,
       ...ids,
     });
+    if (child.pid !== undefined) command.onStart?.(child.pid);
     const stop = (): void => killGroup(child.pid);
     signal.addEventListener('abort', stop, { once: true });
     let output = '';

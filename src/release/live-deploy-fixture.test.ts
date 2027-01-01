@@ -12,6 +12,7 @@ import { realFsOps } from '../fs-ops.js';
 import { createReviewerAttester } from '../selfdeploy/reviewer-attestation.js';
 import type { LooseningNotice, SwapAnswer } from './live-deploy.js';
 import type { TestRun } from './test-failure.js';
+import type { Span, StepTimer } from '../trace/spans.js';
 import { releasePaths, runReleaseSelfDeploy } from './workspace.js';
 import type { ReleaseRunOutcome } from './workspace.js';
 
@@ -85,6 +86,7 @@ export interface Result {
   reviewerEnv: string;
   warnings: string[];
   releaseDir: string;
+  spans: Span[];
 }
 
 function writeFiles(root: string, files: Record<string, string>): void {
@@ -154,6 +156,20 @@ function fakeClaude(t: TestContext, root: string, scenario: Scenario): string {
   return join(bin, 'prompts');
 }
 
+function createTracerInto(spans: Span[]): StepTimer {
+  return {
+    record: (span) => void spans.push(span),
+    time: async (step, work) => {
+      const startMs = Date.now();
+      try {
+        return await work();
+      } finally {
+        spans.push({ step, startMs, endMs: Date.now(), cpuMs: undefined });
+      }
+    },
+  };
+}
+
 export async function release(t: TestContext, scenario: Scenario = {}): Promise<Result> {
   const root = mkdtempSync(join(tmpdir(), 'bullpen-live-'));
   chmodSync(root, TRAVERSE_ONLY);
@@ -162,6 +178,7 @@ export async function release(t: TestContext, scenario: Scenario = {}): Promise<
   const submissions: Result['submissions'] = [];
   const notices: LooseningNotice[] = [];
   const warnings: string[] = [];
+  const spans: Span[] = [];
   const stop = new AbortController();
   const prompts = (): string => (existsSync(promptFile) ? readFileSync(promptFile, 'utf8') : '');
   if (scenario.reviewerHangs === true || scenario.reviewerFreezes === true) {
@@ -186,6 +203,7 @@ export async function release(t: TestContext, scenario: Scenario = {}): Promise<
     attest: createReviewerAttester({ readKey: scenario.readKey ?? (async () => SIGNING_KEY), now: () => SIGNED_AT * 1000, warn: (reason) => warnings.push(reason) }),
     ...(scenario.swap === undefined ? {} : { awaitSwap: async () => scenario.swap ?? { go: false, reason: 'no answer' } }),
     pollIntervalMs: 10,
+    steps: createTracerInto(spans),
     signal: stop.signal,
   });
   assert.equal(existsSync(releasePaths(root, RELEASE_ID).live), true, outcome.output);
@@ -194,7 +212,7 @@ export async function release(t: TestContext, scenario: Scenario = {}): Promise<
     return existsSync(path) ? readFileSync(path, 'utf8') : '';
   };
   const releaseDir = realpathSync(releasePaths(root, RELEASE_ID).dir);
-  return { outcome, prompts: prompts(), submissions, notices, marker, dirs: logged('dirs'), args: logged('args'), reviewerEnv: logged('env'), warnings, releaseDir };
+  return { outcome, prompts: prompts(), submissions, notices, marker, dirs: logged('dirs'), args: logged('args'), reviewerEnv: logged('env'), warnings, releaseDir, spans };
 }
 
 export function submitted(submissions: Result['submissions']): Record<string, unknown> {

@@ -12,6 +12,7 @@ import { getSelfDeploy, liveReleaseCommit, SELF_DEPLOY_SERVICE } from '../selfde
 import type { KegConnection } from '../selfdeploy/submit.js';
 import type { Attest } from '../selfdeploy/reviewer-attestation.js';
 import type { Redactor } from '../store/redact.js';
+import type { Tracer } from '../trace/spans.js';
 import type { UsageRowSink } from '../usage/usage-rows.js';
 import { CANDIDATE_BRANCH_PREFIX } from './candidate.js';
 import { landedTickets } from './landed.js';
@@ -45,6 +46,7 @@ export interface ReleaseJobOptions {
   judgeQuery: QueryFn;
   attest: Attest;
   onHoldLifted: () => void;
+  trace: Tracer;
 }
 
 export async function releaseProjectActive(workbench: Pick<WorkbenchClient, 'listProjects'>, projects: readonly ProjectConfig[]): Promise<boolean> {
@@ -132,6 +134,7 @@ export function createReleaseJob(options: ReleaseJobOptions): ReleaseJob | undef
     ...(config.releaseTestUser === undefined ? {} : { testMemory: readTestMemory }),
     removeBundle: (bundle) => rmSync(bundle.dir, { recursive: true, force: true }),
     dataDir: config.dataDir,
+    trace: options.trace,
     notify: options.notify,
   });
 }

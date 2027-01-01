@@ -92,6 +92,7 @@ import type { ReviewerSpend } from './reviewer-overflow.js';
 import type { UsageRowSink } from '../usage/usage-rows.js';
 import type { ReleaseReview } from '../selfdeploy/review-record.js';
 import { hasTrustedText } from '../trusted-start.js';
+import type { Tracer } from '../trace/spans.js';
 
 function adviceOf(row: ReleaseRow): { recommendation?: string } {
   const recommendation = releaseRecommendation(row);
@@ -285,6 +286,7 @@ export interface ReleaseJobDeps {
   onHoldLifted?: () => void;
   testMemory?: () => Promise<TestMemory>;
   retryInFlight?: (releaseId: string) => boolean;
+  trace?: Tracer;
   notify?: (notice: Notice) => Promise<unknown>;
 }
 
@@ -1268,6 +1270,7 @@ export class ReleaseJob {
         reviewerCredential: reviewerCredentialOf(auth),
         selfDeployEnv: this.selfDeployEnv(plan),
         announceLoosening: (notice: LooseningNotice) => this.announceLoosening(notice),
+        steps: this.deps.trace?.(id),
         ...(await this.culpritRange(plan)),
       };
       return await this.runChild(this.beside ? { ...input, awaitSwap } : input);

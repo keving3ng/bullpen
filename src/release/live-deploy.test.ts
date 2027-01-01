@@ -19,6 +19,15 @@ test('BULLPEN-583: the running version reviews the candidate, which never sees t
   assert.deepEqual(notices, []);
 });
 
+test('BULLPEN-562: a release times each of its steps, and the swap wait ends before Keg is asked', async (t) => {
+  const { outcome, spans } = await release(t);
+  assert.equal(outcome.code, 0, outcome.output);
+  assert.deepEqual([...new Set(spans.map(({ step }) => step))].sort(), ['copy', 'install', 'review', 'swap_wait', 'tests']);
+  const endOf = (step: string): number => Math.max(...spans.filter((span) => span.step === step).map(({ endMs }) => endMs));
+  const swapStart = spans.find(({ step }) => step === 'swap_wait')?.startMs ?? 0;
+  assert.ok(endOf('tests') <= swapStart && endOf('review') <= swapStart, 'tests and review end before the wait to swap');
+});
+
 test('BULLPEN-392: the process holding the release credential is owned by Bullpen, not by the user candidate code runs as', linuxOnly('reads process owners from /proc'), async (t) => {
   const { outcome } = await release(t);
   assert.match(outcome.output, new RegExp(`^test\\| probe review owners: \\[${String(process.getuid?.())}\\]$`, 'm'));

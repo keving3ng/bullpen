@@ -736,6 +736,16 @@ CREATE TABLE IF NOT EXISTS run_attempts (
   started_at TEXT NOT NULL,
   PRIMARY KEY (run_id, attempt)
 ) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS trace_spans (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  trace TEXT NOT NULL,
+  step TEXT NOT NULL,
+  start_ms INTEGER NOT NULL,
+  end_ms INTEGER NOT NULL,
+  cpu_ms REAL
+);
+CREATE INDEX IF NOT EXISTS trace_spans_trace_end ON trace_spans (trace, end_ms);
+CREATE INDEX IF NOT EXISTS trace_spans_end ON trace_spans (end_ms);
 `;
 
 function usageRowsTable(name: string): string {

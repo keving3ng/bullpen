@@ -23,6 +23,7 @@ import type { Job } from '../store/jobs.js';
 import type { StoredEvent } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
 import { listRecentRuns } from '../store/runs.js';
+import { loopTrace, releaseTraces } from '../trace/release-trace.js';
 import type { TierSpend } from '../usage/failover.js';
 import type { UsageStatus } from '../usage/pacer.js';
 import { sendClientJson } from './client-json.js';
@@ -217,6 +218,11 @@ function historyRoute(_query: URLSearchParams, deps: ApiDeps, viewer: Viewer): A
   return feed === undefined ? { status: HTTP_UNAVAILABLE, body: { error: 'not_ready' } } : ok(feed);
 }
 
+function tracesRoute(_query: URLSearchParams, deps: ApiDeps, viewer: Viewer): ApiResult {
+  if (!viewer.chat) return { status: HTTP_UNAUTHORIZED, body: { error: 'login_required' } };
+  return ok({ releases: releaseTraces(deps.db), loop: loopTrace(deps.db, deps.now()) ?? null });
+}
+
 const TICKET_PARAM = 'ticket';
 const PROJECT_PARAM = 'project';
 const TICKET_ID = /^[A-Za-z][A-Za-z0-9]{0,31}-\d{1,9}$/;
@@ -266,6 +272,7 @@ const ROUTES = new Map<string, ApiRoute>([
   ['/api/release-blocks', releaseBlocksRoute],
   ['/api/overview', (_query, deps, viewer) => ok(overviewView(deps, viewer))],
   ['/api/history', historyRoute],
+  ['/api/traces', tracesRoute],
   ['/api/audit-findings', (_query, deps, viewer) => ok(auditFindingsView(deps.db, viewer.chat))],
 ]);
 

@@ -8,11 +8,13 @@ import { roleModel } from '../model-roles.js';
 import type { ModelSetting } from '../models.js';
 import type { ReviewerReport } from '../selfdeploy/reviewer-billing.js';
 import type { Attest, ReviewedCommit, Signing } from '../selfdeploy/reviewer-attestation.js';
-import { runAsCoord } from './run-as.js';
+import { runTimed } from './timed-command.js';
 import type { CoordCommand } from './run-as.js';
 import { sweepTestUser } from './test-user-sweep.js';
 import { killsBetween, readMemoryKills } from './test-failure.js';
 import type { TestRun } from './test-failure.js';
+import { UNTRACED } from '../trace/spans.js';
+import type { StepTimer } from '../trace/spans.js';
 
 const CHILD_PATH = fileURLToPath(new URL('./live-deploy-child.js', import.meta.url));
 const CHILD_ARGS = ['--disable-warning=ExperimentalWarning'];
@@ -51,7 +53,7 @@ export type SwapAnswer = { go: true; kegToken: string } | { go: false; reason: s
 
 export type ParentMessage = { kind: 'job'; job: LiveDeployJob } | { kind: 'abort' } | ({ kind: 'tested' } & CandidateTests) | { kind: 'swap'; answer: SwapAnswer } | { kind: 'attested'; signing: Signing | undefined };
 
-export type ReviewMessage = { kind: 'test' } | { kind: 'passed' } | { kind: 'announce'; notice: LooseningNotice } | { kind: 'reviewed'; reviewer: ReviewerReport } | { kind: 'attest'; reviewed: ReviewedCommit } | ({ kind: 'done' } & LiveDeployResult);
+export type ReviewMessage = { kind: 'test' } | { kind: 'passed' } | { kind: 'announce'; notice: LooseningNotice } | { kind: 'reviewed'; reviewer: ReviewerReport } | { kind: 'answered'; startMs: number; endMs: number } | { kind: 'attest'; reviewed: ReviewedCommit } | ({ kind: 'done' } & LiveDeployResult);
 
 export interface LiveDeployInput extends LiveDeployJob {
   tests: CoordCommand;
@@ -64,6 +66,7 @@ export interface LiveDeployInput extends LiveDeployJob {
   announceLoosening: (notice: LooseningNotice) => Promise<void>;
   onReviewed?: ((report: ReviewerReport) => void) | undefined;
   onTestsFailed?: ((run: TestRun) => void) | undefined;
+  steps?: StepTimer | undefined;
   signal: AbortSignal;
 }
 
@@ -92,7 +95,7 @@ function stopOnAbort(child: ChildProcess, signal: AbortSignal): void {
   child.on('exit', () => signal.removeEventListener('abort', stop));
 }
 
-type CandidateRunner = Pick<LiveDeployInput, 'user' | 'sweepUser' | 'onTestsFailed'>;
+type CandidateRunner = Pick<LiveDeployInput, 'user' | 'sweepUser' | 'onTestsFailed'> & { steps: StepTimer };
 
 function reportFailedTests(onTestsFailed: CandidateRunner['onTestsFailed'], run: TestRun): void {
   try {
@@ -102,9 +105,9 @@ function reportFailedTests(onTestsFailed: CandidateRunner['onTestsFailed'], run:
   }
 }
 
-async function testCandidate(child: ChildProcess, command: CoordCommand, { user, sweepUser, onTestsFailed }: CandidateRunner, signal: AbortSignal): Promise<void> {
+async function testCandidate(child: ChildProcess, command: CoordCommand, { user, sweepUser, onTestsFailed, steps }: CandidateRunner, signal: AbortSignal): Promise<void> {
   const killsBefore = await readMemoryKills();
-  const tests = await runAsCoord(command, user, signal);
+  const tests = await runTimed(steps, 'tests', command, user, signal);
   if (tests.code !== 0) {
     reportFailedTests(onTestsFailed, { ...tests, memoryKills: killsBetween(killsBefore, await readMemoryKills()), stopped: signal.aborted });
   }
@@ -155,7 +158,7 @@ async function answerAttest(child: ChildProcess, sign: () => Promise<Signing | u
   if (child.connected) child.send({ kind: 'attested', signing } satisfies ParentMessage, () => undefined);
 }
 
-export function runLiveDeploy({ attest, releaseCommit, announceLoosening, onReviewed, signal: stopped, tests, user, sweepUser, onTestsFailed, awaitSwap, timeoutMs, ...job }: LiveDeployInput): Promise<LiveDeployResult> {
+export function runLiveDeploy({ attest, releaseCommit, announceLoosening, onReviewed, signal: stopped, tests, user, sweepUser, onTestsFailed, awaitSwap, timeoutMs, steps = UNTRACED, ...job }: LiveDeployInput): Promise<LiveDeployResult> {
   return new Promise((resolve) => {
     const child = fork(CHILD_PATH, [], { env: childEnv(), execArgv: CHILD_ARGS, stdio: ['ignore', 'inherit', 'inherit', 'ipc'], detached: true });
     const pending: Promise<void>[] = [];
@@ -167,12 +170,13 @@ export function runLiveDeploy({ attest, releaseCommit, announceLoosening, onRevi
     let failure = '';
     child.on('message', (message: ReviewMessage) => {
       if (message.kind === 'test') {
-        pending.push(testCandidate(child, tests, { user, sweepUser, onTestsFailed }, testSignal).catch((error: unknown) => {
+        pending.push(testCandidate(child, tests, { user, sweepUser, onTestsFailed, steps }, testSignal).catch((error: unknown) => {
           failure = errorMessage(error);
           killGroup(child);
         }));
       }
-      else if (message.kind === 'passed') pending.push(answerSwap(child, async () => (awaitSwap === undefined ? { go: true, kegToken: job.kegToken } : awaitSwap(ended.signal)), work));
+      else if (message.kind === 'passed') pending.push(answerSwap(child, () => steps.time('swap_wait', async () => (awaitSwap === undefined ? { go: true, kegToken: job.kegToken } : awaitSwap(ended.signal))), work));
+      else if (message.kind === 'answered') steps.record({ step: 'review', startMs: message.startMs, endMs: message.endMs, cpuMs: undefined });
       else if (message.kind === 'attest') pending.push(answerAttest(child, async () => attest?.(message.reviewed, releaseCommit)));
       else if (message.kind === 'announce') pending.push(announceLoosening(message.notice).catch((error: unknown) => console.error(`loosening notice not sent: ${errorMessage(error)}`)));
       else if (message.kind === 'reviewed') pending.push(Promise.resolve(message.reviewer).then(onReviewed).catch((error: unknown) => console.error(`reviewer report not recorded: ${errorMessage(error)}`)));

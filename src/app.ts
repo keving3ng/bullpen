@@ -145,6 +145,7 @@ import { reconcileUnreportedOverflowCharges } from './usage/overflow-reconcile.j
 import { SecretError, createSecretReader } from './secrets.js';
 import type { SecretName } from './secrets.js';
 import { DB_FILE_NAME, openDatabase } from './store/db.js';
+import { createTracer } from './trace/spans.js';
 import { applyCodeLifecycles, requeueCodeLifecycleTickets } from './project-lifecycle.js';
 import { appendEvent } from './store/events.js';
 import type { NewEvent } from './store/events.js';
@@ -879,7 +880,9 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   const liveOverrides = { limits: config.runLimits, tz: config.tz, now, beckwithConfigured: beckwithNames.size > 0 };
   const policies = secretPolicies(config.canaryMaxAgeDays);
   const secretsDue = createSecretsDue({ db, redactor, tz: config.tz, now, secrets, writes: config.rotationWrites, policies });
+  const trace = createTracer(db, Date.now, (error) => logWebError(db, redactor, 'trace', error));
   const releaseJob = createReleaseJob({
+    trace,
     db, redactor, config, supervisor, kegMinter, minterAgent: KEG_MINTER_AGENT, usageRows,
     autonomyAllowed: async () => getDirective(db, DIRECTIVE_ZERO)?.active === true && (await releaseProjectActive(leonWorkbench, config.projects)),
     isTrustedAnchor: async (ticket) => refuseUntrustedSelfTicket(ticket, SELF_PROJECT, config.projects, config.selfTrustedCreators, await authCutover()) === undefined, readMinterToken, fetch: deps.fetch,
@@ -899,6 +902,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   });
   late.releaseJob = releaseJob;
   const heartbeat = createHeartbeatRunners({
+    trace,
     db,
     redactor,
     tz: config.tz,
