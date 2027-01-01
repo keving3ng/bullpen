@@ -491,3 +491,18 @@ test('command memory measurements are public numbers, so the command queue can b
   const event = { id: 1, ts: '2026-12-27T23:59:00.000Z', actor: 'bullpen', kind: 'command_memory' as const, payload: { runId: 'r1', peakMiB: 900, waitedMs: 1200, command: 'npm test' } };
   assert.deepEqual(publicEvent(event as never)?.payload, { runId: 'r1', peakMiB: 900, waitedMs: 1200 });
 });
+
+test('BULLPEN-818: a ticket is recorded as finished only after its note and release went through', async () => {
+  for (const failing of ['comment', 'release'] as const) {
+    const { deps } = fakeQueue([ticket('X-1')]);
+    const working = deps.workbench[failing].bind(deps.workbench);
+    deps.workbench[failing] = async () => Promise.reject(new Error(`${failing} refused`));
+    const first = await nextClaim(deps, new Set());
+    await assert.rejects(first?.handBack({ kind: 'note', text: 'found it' }) ?? Promise.resolve(), /refused/, failing);
+    Object.assign(deps.workbench, { [failing]: working });
+    const again = await nextClaim(deps, new Set());
+    assert.equal(again?.job.ticketId, 'X-1', failing);
+    await again?.handBack({ kind: 'note', text: 'found it' });
+    assert.equal(await nextClaim(deps, new Set()), undefined, failing);
+  }
+});

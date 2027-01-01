@@ -57,9 +57,8 @@ function retiredNote(why: string): string {
 
 async function handBack(deps: QueueDeps, ticketId: string, token: string, outcome: Outcome): Promise<void> {
   const { workbench } = deps;
-  if (outcome.kind !== 'stopped') deps.attempts.finish(ticketId);
-  else if (outcome.spared === true) deps.attempts.forgive(ticketId);
   if (outcome.kind === 'stopped') {
+    if (outcome.spared === true) deps.attempts.forgive(ticketId);
     await handBackStopped(deps, ticketId, token, outcome.why);
     return;
   }
@@ -73,6 +72,7 @@ async function handBack(deps: QueueDeps, ticketId: string, token: string, outcom
     check_after: Math.floor(deps.now().getTime() / 1000) + RECHECK_SECONDS,
     resolution: { owner: 'agent', action },
   });
+  deps.attempts.finish(ticketId);
 }
 
 function mayStart(deps: QueueDeps, ticket: WorkbenchTicket, early: boolean): boolean {
