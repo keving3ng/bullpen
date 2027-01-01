@@ -504,6 +504,17 @@ function itemsOf(payload: unknown, what: string): unknown[] {
   return items;
 }
 
+function readableItems<T>(payload: unknown, what: string, read: (record: unknown) => T | undefined): T[] {
+  const items = itemsOf(payload, what);
+  return items.flatMap((record, index) => {
+    const value = read(record);
+    if (value !== undefined) return [value];
+    const id = isRecord(record) && typeof record['id'] === 'string' ? `id ${JSON.stringify(record['id'])}` : 'no id';
+    console.warn(`workbench ${what} list: dropped malformed record ${index + 1} of ${items.length} (${id})`);
+    return [];
+  });
+}
+
 function createTicketBody(input: CreateTicketInput): JsonRecord {
   const body: JsonRecord = {
     project_id: input.projectId,
@@ -1122,9 +1133,7 @@ async function resolveAsk(opts: WorkbenchClientOptions, askId: string, resolutio
 export function createWorkbenchAskClient(opts: WorkbenchClientOptions): WorkbenchAskClient {
   return {
     async listOpenAsks() {
-      const payload = await workbenchRequest(opts, 'GET', '/api/boardroom/asks');
-      const items = isRecord(payload) && Array.isArray(payload['items']) ? payload['items'] : [];
-      return items.map(askOfRecord).filter((ask): ask is OpenBoardroomAsk => ask !== undefined);
+      return readableItems(await workbenchRequest(opts, 'GET', '/api/boardroom/asks'), 'ask', askOfRecord);
     },
     approveAsk: (askId, version, telegramUserId) => resolveAsk(opts, askId, { version, outcome: 'approved', telegram_user_id: telegramUserId }),
     answerQuestion: (askId, version, outcome, telegramUserId) => resolveAsk(opts, askId, { version, outcome, telegram_user_id: telegramUserId }),
@@ -1184,9 +1193,7 @@ function uncheckedOfRecord(record: unknown): UncheckedQuestion | undefined {
 export function createWorkbenchQuestionCheckClient(opts: WorkbenchClientOptions): WorkbenchQuestionCheckClient {
   return {
     async listUnchecked() {
-      const payload = await workbenchRequest(opts, 'GET', '/api/boardroom/questions/pending');
-      const items = isRecord(payload) && Array.isArray(payload['items']) ? payload['items'] : [];
-      return items.map(uncheckedOfRecord).filter((question): question is UncheckedQuestion => question !== undefined);
+      return readableItems(await workbenchRequest(opts, 'GET', '/api/boardroom/questions/pending'), 'unchecked question', uncheckedOfRecord);
     },
     async decide(id, decision, reason) {
       await workbenchRequest(opts, 'POST', `/api/boardroom/questions/${encodeURIComponent(id)}/confirm`, { version: 1, decision, reason });

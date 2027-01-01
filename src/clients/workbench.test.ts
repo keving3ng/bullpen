@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createWorkbenchAskClient, createWorkbenchAuditWriter, createWorkbenchAuthInfoReader, createWorkbenchClient, createWorkbenchHistoryReader, createWorkbenchRunReporter, createWorkbenchUsageRowPoster, WorkbenchError } from './workbench.js';
+import { createWorkbenchAskClient, createWorkbenchAuditWriter, createWorkbenchAuthInfoReader, createWorkbenchClient, createWorkbenchHistoryReader, createWorkbenchQuestionCheckClient, createWorkbenchRunReporter, createWorkbenchUsageRowPoster, WorkbenchError } from './workbench.js';
 
 interface Recorded {
   url: string;
@@ -572,6 +572,37 @@ test('BULLPEN-220: the Ask client lists open Asks and approves one with the appr
   const client = createWorkbenchAskClient({ baseUrl: 'https://wb.test', agent: 'bullpen', fetch: approved.fetch, token: 'approve-1' });
   assert.equal(await client.approveAsk('BR-A91F515D', 2, '42'), 'approved');
   assert.deepEqual(approved.calls[0]?.body, { version: 2, outcome: 'approved', telegram_user_id: '42' });
+});
+
+function boardroomLists(payload: unknown): [string, () => Promise<{ id: string }[]>][] {
+  const opts = { baseUrl: 'https://wb.test', agent: 'bullpen', fetch: makeFake(200, payload).fetch };
+  return [
+    ['ask', () => createWorkbenchAskClient(opts).listOpenAsks()],
+    ['unchecked question', () => createWorkbenchQuestionCheckClient(opts).listUnchecked()],
+  ];
+}
+
+test('BULLPEN-854: a Boardroom answer with no item list is an error, and only an empty list means nothing waits', async () => {
+  for (const payload of [{}, [], null, { items: null }, { items: {} }, { error: 'busy' }]) {
+    for (const [what, list] of boardroomLists(payload)) {
+      await assert.rejects(list(), new RegExp(`workbench ${what} list missing items`), `${what}: ${JSON.stringify(payload)}`);
+    }
+  }
+  for (const [what, list] of boardroomLists({ items: [] })) assert.deepEqual(await list(), [], what);
+});
+
+test('BULLPEN-854: each malformed Boardroom record is logged without its text and the rest are still listed', async (t) => {
+  const warn = t.mock.method(console, 'warn', () => {});
+  const good = { id: 'BR-GOOD', task_id: 'APP-1', body: { version: 1, what: 'Raise', deadline: 1797600000 } };
+  const last = { ...good, id: 'BR-LAST' };
+  for (const [what, list] of boardroomLists({ items: [good, { id: 'BR-BAD', body: { what: 'private words' } }, 'private words', last] })) {
+    warn.mock.resetCalls();
+    assert.deepEqual((await list()).map((item) => item.id), ['BR-GOOD', 'BR-LAST'], what);
+    assert.deepEqual(warn.mock.calls.map((call) => call.arguments), [
+      [`workbench ${what} list: dropped malformed record 2 of 4 (id "BR-BAD")`],
+      [`workbench ${what} list: dropped malformed record 3 of 4 (no id)`],
+    ]);
+  }
 });
 
 test('BULLPEN-220: a stale or expired approval (409) is refused, not thrown', async () => {

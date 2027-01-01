@@ -138,6 +138,7 @@ export function createQuestionCheckedRunner(deps: QuestionCheckDeps, post: JobRu
       await checkQuestions(deps);
     } catch (error) {
       appendEvent(deps.db, deps.redactor, { actor: GATEKEEPER_AGENT, kind: 'error', payload: { stage: STAGE, message: errorMessage(error) } });
+      return 'error';
     }
     return posted;
   };
