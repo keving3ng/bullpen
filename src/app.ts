@@ -59,7 +59,7 @@ import { createGitRunner } from './coordinator/git.js';
 import type { GitRunnerOptions } from './coordinator/git.js';
 import { Supervisor } from './coordinator/supervisor.js';
 import { containerMemoryLimit, memoryCapBytes, notifyCommand, realProcSource, ResourceGuard, type GuardRoot } from './coordinator/resource-guard.js';
-import { CommandGate } from './coordinator/command-gate.js';
+import { CommandGate, commandGateMaxWaitMs } from './coordinator/command-gate.js';
 import { startCommandGateServer } from './coordinator/command-gate-server.js';
 import type { CommandGateServer } from './coordinator/command-gate-server.js';
 import { getDirective, seedDirectiveZero } from './directives.js';
@@ -217,7 +217,6 @@ const TRIAGE_AGENT = 'bullpen-triage';
 const CHATGPT_AGENT = 'bullpen-chatgpt';
 const HEARTBEAT_MS = 600_000;
 const SHUTDOWN_REASON = 'shutdown';
-const COMMAND_GATE_WAIT_DIVISOR = 3;
 const SHUTDOWN_WAIT_MS = 5_000;
 const APP_ACTOR = 'bullpen';
 const PUSH_HEALTH_LABEL = 'push-health';
@@ -611,7 +610,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       },
     }),
   });
-  const gateMaxWaitMs = (config.commandMaxMinutes * 60_000) / COMMAND_GATE_WAIT_DIVISOR;
+  const gateMaxWaitMs = commandGateMaxWaitMs(config.commandMaxMinutes);
   const commandGate = new CommandGate({ db, record: (event) => appendEvent(db, redactor, event), maxWaitMs: gateMaxWaitMs });
   let commandGateServer: CommandGateServer | undefined;
   const supervisor = new Supervisor({

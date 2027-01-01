@@ -11,6 +11,7 @@ export interface CommandSample {
 export interface MemorySample {
   capBytes: number;
   totalBytes: number;
+  releaseTestBytes: number;
   commands: readonly CommandSample[];
 }
 
@@ -45,6 +46,10 @@ const HISTORY_COMMANDS = 20;
 const PEAK_QUANTILE = 0.9;
 const MAX_OUTSTANDING_PER_RUN = 4;
 const COMMAND_MEMORY_KIND = 'command_memory';
+
+export function commandGateMaxWaitMs(commandMaxMinutes: number): number {
+  return commandMaxMinutes * 60_000;
+}
 
 function highPeak(values: number[]): number | undefined {
   const sorted = [...values].sort((a, b) => a - b);
@@ -128,10 +133,17 @@ export class CommandGate {
   private fits(runId: string): boolean {
     if (this.heldBy(runId) >= MAX_OUTSTANDING_PER_RUN) return false;
     const sample = this.sample;
-    if (sample === undefined || this.grants.length === 0) return true;
+    if (sample === undefined) return true;
     const perCommand = this.pastPeakBytes();
+    if (this.grants.length === 0) return perCommand === undefined || !this.waitingMakesRoom(runId, sample, perCommand);
     if (perCommand === undefined) return this.grants.every((grant) => grant.runId === runId);
     return sample.totalBytes + this.stillToGrow(perCommand) + perCommand <= sample.capBytes;
+  }
+
+  private waitingMakesRoom(runId: string, sample: MemorySample, perCommand: number): boolean {
+    const over = sample.totalBytes + perCommand - sample.capBytes;
+    const others = sample.commands.filter((command) => command.runId !== runId && command.rssBytes >= HEAVY_MIN_BYTES);
+    return over > 0 && over <= others.reduce((sum, command) => sum + command.rssBytes, sample.releaseTestBytes);
   }
 
   private stillToGrow(perCommand: number): number {

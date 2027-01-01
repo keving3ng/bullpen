@@ -70,6 +70,7 @@ interface Snapshot {
   treeRoots: Array<{ entry: ProcEntry; owner: GuardRoot | undefined }>;
   commands: Command[];
   totalRss: number;
+  releaseTestRss: number;
 }
 
 interface Command {
@@ -186,19 +187,19 @@ export class ResourceGuard {
   }
 
   private async checkOnce(): Promise<void> {
-    const { entries, roots, treeRoots, commands, totalRss } = await this.snapshot();
+    const { entries, roots, treeRoots, commands, totalRss, releaseTestRss } = await this.snapshot();
     await this.adjustOomScores(treeRoots.map((root) => root.entry), commands);
     const limits = await this.deps.limits();
     this.recordLimitsIfChanged(limits);
     this.forgetGone(entries);
     await this.enforce(commands, totalRss, limits, roots.length);
-    this.tellObserver(commands, totalRss, limits);
+    this.tellObserver(commands, totalRss, releaseTestRss, limits);
   }
 
-  private tellObserver(commands: Command[], totalRss: number, limits: ResourceLimits): void {
+  private tellObserver(commands: Command[], totalRss: number, releaseTestRss: number, limits: ResourceLimits): void {
     const owned = commands.flatMap((command) => (command.owner === undefined ? [] : [{ key: keyOf(command.root), runId: command.owner.runId, rssBytes: command.rssBytes }]));
     try {
-      this.deps.observed?.({ capBytes: limits.memoryCapBytes, totalBytes: totalRss, commands: owned });
+      this.deps.observed?.({ capBytes: limits.memoryCapBytes, totalBytes: totalRss, releaseTestBytes: releaseTestRss, commands: owned });
       this.lastObserverError = undefined;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -268,8 +269,8 @@ export class ResourceGuard {
       totalRss += orphan.rssBytes;
       commands.push(orphan);
     }
-    totalRss += this.countedRss(entries, inTrees);
-    return { entries, roots, treeRoots, commands, totalRss };
+    const releaseTestRss = this.countedRss(entries, inTrees);
+    return { entries, roots, treeRoots, commands, totalRss: totalRss + releaseTestRss, releaseTestRss };
   }
 
   private forgetGone(entries: ProcEntry[]): void {

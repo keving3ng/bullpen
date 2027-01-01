@@ -6,20 +6,27 @@ const QUOTES = new Set(["'", '"']);
 const PACKAGE_TOOLS = new Set(['npm', 'pnpm', 'yarn', 'bun']);
 const INSTALL_OR_TEST = new Set(['ci', 'install', 'i', 'add', 'test', 't', 'it', 'install-test', 'install-ci-test', 'cit']);
 const PACKAGE_VALUE_FLAGS = new Set(['--prefix', '-C', '--dir', '--cwd', '--workspace', '-w', '--filter', '-F']);
+const NODE_VALUE_FLAGS = new Set(['--import', '--require', '-r', '--loader', '--env-file']);
 const SCRIPT_RUNNERS = new Set(['run', 'run-script']);
 const PACKAGE_EXECUTORS = new Set(['exec', 'x', 'dlx']);
-const HEAVY_SCRIPT = /test|build|lint|typecheck|check|smoke|e2e/;
-const HEAVY_SCRIPT_FILE = /(test|build|lint|smoke|e2e|proof)[^/]*(\/[^/]*)?\.[cm]?[jt]s$/;
-const HEAVY_PROGRAMS = new Set(['vitest', 'jest', 'playwright', 'tsc', 'eslint', 'knip', 'pytest', 'gradle', 'gradlew', 'xcodebuild']);
+const HEAVY_SCRIPT = /test|build|lint|typecheck|check|smoke|e2e|compile|knip/;
+const HEAVY_SCRIPT_FILE = /(test|build|lint|smoke|e2e|proof|compile|knip|shot)[^/]*(\/[^/]*)?\.([cm]?[jt]s|py)$/;
+const HEAVY_SHELL_FILE = /(test|build|lint|smoke|e2e|proof|compile|check)[^/]*\.(sh|bash)$/;
+const SCRIPT_EXTENSION = /\.[cm]?js$/;
+const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash']);
+const SHELL_COMMAND_FLAG = /^-[a-z]*c$/;
+const MAX_NESTED_SHELLS = 3;
+const HEAVY_PROGRAMS = new Set(['vitest', 'jest', 'playwright', 'tsc', 'eslint', 'knip', 'pytest', 'gradle', 'gradlew', 'xcodebuild', 'vue-tsc', 'svelte-check', 'webpack', 'rollup', 'mypy', 'pyright', 'chromium', 'chromium-browser', 'google-chrome', 'chrome', 'firefox']);
 const BUILDERS = new Map<string, ReadonlySet<string>>([
   ['cargo', new Set(['test', 'build'])],
   ['go', new Set(['test', 'build'])],
   ['next', new Set(['build'])],
   ['vite', new Set(['build'])],
+  ['astro', new Set(['build', 'check'])],
   ['docker', new Set(['build', 'buildx'])],
 ]);
-const PREFIXES = new Set(['then', 'do', 'else', 'elif', 'if', 'while', 'until', '!', '{', 'time', 'nice', 'nohup', 'exec', 'command', 'env', 'timeout', 'stdbuf', 'npx', 'bunx']);
-const PREFIX_VALUE_FLAGS = new Set(['-p', '--package', '-n', '-k', '-s', '--signal', '--kill-after']);
+const PREFIXES = new Set(['then', 'do', 'else', 'elif', 'if', 'while', 'until', '!', '{', 'time', 'nice', 'nohup', 'exec', 'command', 'env', 'timeout', 'stdbuf', 'npx', 'bunx', 'setsid', 'xargs', 'corepack']);
+const PREFIX_VALUE_FLAGS = new Set(['-p', '--package', '-n', '-k', '-s', '--signal', '--kill-after', '-P', '-I', '-L']);
 const RUN_PREFIXES = new Set(['uv', 'poetry', 'pipenv']);
 const ASSIGNMENT = /^[A-Za-z_]\w*=/;
 const DURATION = /^\d+(\.\d+)?[smhd]?$/;
@@ -32,6 +39,10 @@ interface Scan {
   segments: string[][];
   heredocs: string[];
   wantsDelimiter: boolean;
+}
+
+function baseName(path: string): string {
+  return path.split('/').at(-1) ?? '';
 }
 
 function endWord(scan: Scan): void {
@@ -140,20 +151,36 @@ function isHeavyPackageCommand(args: readonly string[]): boolean {
   return INSTALL_OR_TEST.has(subcommand) || HEAVY_PROGRAMS.has(subcommand) || HEAVY_SCRIPT.test(subcommand);
 }
 
-function isHeavyProgram(program: string, args: readonly string[]): boolean {
+function isHeavyScriptRun(script: string): boolean {
+  return HEAVY_SCRIPT_FILE.test(script) || HEAVY_PROGRAMS.has(baseName(script).replace(SCRIPT_EXTENSION, ''));
+}
+
+function isHeavyShell(args: readonly string[], depth: number): boolean {
+  const flag = args.findIndex((arg) => SHELL_COMMAND_FLAG.test(arg));
+  if (flag !== -1) return depth < MAX_NESTED_SHELLS && hasHeavySegment(args[flag + 1] ?? '', depth + 1);
+  return HEAVY_SHELL_FILE.test(positionals(args, new Set())[0] ?? '');
+}
+
+function isHeavyProgram(program: string, args: readonly string[], depth: number): boolean {
+  if (SHELLS.has(program)) return isHeavyShell(args, depth);
+  if (HEAVY_SHELL_FILE.test(program)) return true;
   if (HEAVY_PROGRAMS.has(program)) return true;
   if (PACKAGE_TOOLS.has(program)) return isHeavyPackageCommand(args);
-  if (program === 'node' || program === 'tsx') return args.includes('--test') || HEAVY_SCRIPT_FILE.test(positionals(args, PACKAGE_VALUE_FLAGS)[0] ?? '');
-  if (program === 'python' || program === 'python3') return args[0] === '-m' && args[1] === 'pytest';
+  if (program === 'node' || program === 'tsx') return args.includes('--test') || isHeavyScriptRun(positionals(args, NODE_VALUE_FLAGS)[0] ?? '');
+  if (program === 'python' || program === 'python3') return args[0] === '-m' ? HEAVY_PROGRAMS.has(args[1] ?? '') : HEAVY_SCRIPT_FILE.test(args[0] ?? '');
   const targets = positionals(args, PACKAGE_VALUE_FLAGS);
   if (program === 'make') return targets.some((target) => HEAVY_SCRIPT.test(target));
   return BUILDERS.get(program)?.has(targets[0] ?? '') === true;
 }
 
-export function isHeavyCommand(command: string): boolean {
+function hasHeavySegment(command: string, depth: number): boolean {
   return segmentsOf(command).some((words) => {
     const at = programStart(words);
-    const program = words[at]?.split('/').at(-1) ?? '';
-    return isHeavyProgram(program, words.slice(at + 1));
+    const program = baseName(words[at] ?? '');
+    return isHeavyProgram(program, words.slice(at + 1), depth);
   });
+}
+
+export function isHeavyCommand(command: string): boolean {
+  return hasHeavySegment(command, 0);
 }

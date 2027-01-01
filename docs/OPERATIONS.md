@@ -3812,14 +3812,21 @@ so one command cannot starve the container.
   memory for them. A `PreToolUse` hook on `Bash` (`command-gate-hook.js`, given to local Claude coordinators through
   `--settings`) asks Bullpen over loopback, with a per-run token, before the command starts, so the wait counts neither
   against the Bash timeout nor `BULLPEN_COMMAND_MAX_MINUTES`; it does count against the run's own time limit. A command
-  goes at once when no heavy one is going, its own run's included (BULLPEN-690). Otherwise it needs room under the cap for the 90th-percentile peak of
+  goes at once when no heavy one is going, its own run's included, unless memory is short and would be enough once a release's
+  tests or another run's unqueued commands end: then it waits for them (BULLPEN-690). With a heavy one going it needs room under the cap for the 90th-percentile peak of
   the last 20 heavy commands (`command_memory` events, with `waitedMs`), counting what the running ones may still grow;
   until one is recorded, only one run at a time has heavy commands going. A slot ends when the command's processes are gone (or 30 s
-  after the grant if none holding 128 MiB appeared), so a crash frees it. No command waits more than a third of
-  `BULLPEN_COMMAND_MAX_MINUTES`, then it runs anyway. If Bullpen does not answer, the command runs. Container runs,
+  after the grant if none holding 128 MiB appeared), so a crash frees it. No command waits longer than
+  `BULLPEN_COMMAND_MAX_MINUTES`, then it runs anyway. Eight runs that each start a 7-minute suite need about 21 minutes of
+  waiting for the last one; the earlier limit, a third of that setting (15 minutes), let it start into full memory. If Bullpen does not answer, the command runs. Container runs,
   ChatGPT coordinators and `BULLPEN_RUNTIME_SETTINGS=off` are not gated. Commands are recognised by the program at each
-  command position in the first 8 KiB; quoted text and heredoc bodies are not read. A run holds at most 4 slots and queues
+  command position in the first 8 KiB, including inside `sh -c "..."`, and by the name of a script run with node, python or a
+  shell (`build`, `test`, `compile`, `shot` and the like); other quoted text and heredoc bodies are not read. A run holds at most 4 slots and queues
   at most 4 more; anything past that runs untracked.
+- **Starts are not spaced out (BULLPEN-690).** A new run takes about 250 MiB until its first heavy command, and that command
+  waits its turn whenever the run started. Spacing starts would leave slots empty and would not help later, when runs that
+  started apart reach their tests together. The test "heavy commands queue instead of being stopped for memory" starts eight
+  runs in the same second with no memory stop. The self-check can still hold new runs when container memory stays high.
 - **Stopping.** First a line `[bullpen] Bullpen stopped this command (SIGTERM, then SIGKILL): <why>. <advice>` (for memory: the
   cap is shared, run it again so it waits for room) is appended to the command's stderr through `/proc/<pid>/fd/2`, falling back to fd 1. The line is
   written as the command's own user, never as root, so Bullpen never opens a path a coordinator chose. Claude Code

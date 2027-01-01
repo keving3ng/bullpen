@@ -6,7 +6,7 @@ import { setImmediate as settle, setTimeout as sleep } from 'node:timers/promise
 import { openDatabase } from '../store/db.js';
 import { appendEvent } from '../store/events.js';
 import { Redactor } from '../store/redact.js';
-import { CommandGate } from './command-gate.js';
+import { CommandGate, commandGateMaxWaitMs } from './command-gate.js';
 import { isHeavyCommand } from './heavy-command.js';
 import type { CommandSample } from './command-gate.js';
 import { COMMAND_GATE_URL_ENV, startCommandGateServer } from './command-gate-server.js';
@@ -20,7 +20,7 @@ const SHORT_WAIT_MS = 20;
 interface Setup {
   gate: CommandGate;
   ask: (runId: string, command?: string, signal?: AbortSignal) => () => Promise<boolean>;
-  see: (totalMiB: number, commands: Array<[string, string, number]>) => void;
+  see: (totalMiB: number, commands: Array<[string, string, number]>, releaseMiB?: number) => void;
   later: (ms: number) => void;
 }
 
@@ -39,7 +39,8 @@ function setup(maxWaitMs = HOUR_MS): Setup {
         return started;
       };
     },
-    see: (totalMiB, commands) => gate.observe({
+    see: (totalMiB, commands, releaseMiB = 0) => gate.observe({
+      releaseTestBytes: releaseMiB * MIB,
       capBytes: 3000 * MIB,
       totalBytes: totalMiB * MIB,
       commands: commands.map(([runId, key, rssMiB]): CommandSample => ({ runId, key, rssBytes: rssMiB * MIB })),
@@ -119,14 +120,24 @@ interface Load {
   runs: number;
   commandsPerRun: number;
   peaksMiB: readonly number[];
+  commandMs?: number;
+  releaseMiB?: number;
 }
 
+interface Outcome {
+  stopped: number;
+  finished: number;
+}
+
+const RELEASE_UID = 1002;
 const RAMP_MS = 20_000;
 const COMMAND_MS = 60_000;
+const SUITE_MS = 7 * 60_000;
 const POLL_MS = 2_000;
 const MAX_POLLS = 2_000;
 
-async function simulate(load: Load, gated: boolean): Promise<{ stopped: number; finished: number }> {
+async function simulate(load: Load, gated: boolean, longestWait: (ms: number) => void = () => undefined): Promise<Outcome> {
+  const commandMs = load.commandMs ?? COMMAND_MS;
   const db = openDatabase(':memory:');
   const redactor = new Redactor();
   const never = new AbortController().signal;
@@ -141,6 +152,7 @@ async function simulate(load: Load, gated: boolean): Promise<{ stopped: number; 
     proc: {
       list: async () => [
         ...coordinators,
+        ...(now < commandMs ? [{ ...process, pid: 90, ppid: 1, uid: RELEASE_UID, comm: 'node', rssBytes: (load.releaseMiB ?? 0) * MIB }] : []),
         ...[...running].map(([pid, each]): ProcEntry => ({ ...process, pid, ppid: each.ppid, comm: 'node', rssBytes: Math.min(1, (now - each.startedAt + POLL_MS) / RAMP_MS) * each.peakBytes })),
       ],
       cmdline: async () => '',
@@ -150,6 +162,7 @@ async function simulate(load: Load, gated: boolean): Promise<{ stopped: number; 
     limits: async () => ({ memoryCapBytes: 5632 * MIB, commandMaxMs: HOUR_MS }),
     roots: () => coordinators.map(({ pid }) => ({ pid, runId: `run-${pid}`, project: 'p', ticket: 'T-1', agent: 'x', directive: 0 })),
     coordUids: [1001],
+    countedUids: [RELEASE_UID],
     selfPid: 7,
     killGraceMs: 1,
     notify: async () => undefined,
@@ -160,7 +173,7 @@ async function simulate(load: Load, gated: boolean): Promise<{ stopped: number; 
   const total = load.runs * load.commandsPerRun;
   for (let index = 0; index < total; index += 1) {
     const ppid = 100 + (index % load.runs);
-    const start = (): void => { running.set(1000 + index, { startedAt: now, ppid, peakBytes: (load.peaksMiB[index % load.peaksMiB.length] ?? 0) * MIB }); };
+    const start = (): void => { longestWait(now); running.set(1000 + index, { startedAt: now, ppid, peakBytes: (load.peaksMiB[index % load.peaksMiB.length] ?? 0) * MIB }); };
     if (gated) void gate.acquire(`run-${ppid}`, 'npm test', never).then(start);
     else start();
   }
@@ -170,7 +183,7 @@ async function simulate(load: Load, gated: boolean): Promise<{ stopped: number; 
     now += POLL_MS;
     await guard.check();
     for (const pid of stopped) running.delete(pid);
-    const done = [...running].filter(([, each]) => now - each.startedAt >= COMMAND_MS);
+    const done = [...running].filter(([, each]) => now - each.startedAt >= commandMs);
     for (const [pid] of done) running.delete(pid);
     finished += done.length;
   }
@@ -183,11 +196,39 @@ test('BULLPEN-690: heavy commands queue instead of being stopped for memory', as
   const cases: Array<[string, Load]> = [
     ['eight runs start one each', { runs: 8, commandsPerRun: 1, peaksMiB: mixed }],
     ['one run starts four at once', { runs: 1, commandsPerRun: 4, peaksMiB: [1600] }],
+    ['eight runs start beside release tests', { runs: 8, commandsPerRun: 1, peaksMiB: [2500], releaseMiB: 1462 }],
     ['five runs start two each', { runs: 5, commandsPerRun: 2, peaksMiB: mixed }],
   ];
   for (const [name, load] of cases) {
     assert.ok((await simulate(load, false)).stopped > 0, `${name}: too much for the cap without the queue`);
     assert.deepEqual(await simulate(load, true), { stopped: 0, finished: load.runs * load.commandsPerRun }, name);
+  }
+});
+
+test('BULLPEN-690: the limit on a wait outlasts eight full test runs taking turns', async () => {
+  let longestMs = 0;
+  const outcome = await simulate({ runs: 8, commandsPerRun: 1, peaksMiB: [1462], commandMs: SUITE_MS }, true, (ms) => { longestMs = Math.max(longestMs, ms); });
+  assert.deepEqual(outcome, { stopped: 0, finished: 8 });
+  assert.ok(longestMs < commandGateMaxWaitMs(45), `the last one waited ${longestMs / 60_000} min, past the limit it would start into full memory`);
+});
+
+test('BULLPEN-690: a heavy command waits for release tests and unqueued commands of other runs, but not when waiting frees nothing', async () => {
+  const cases: Array<[string, number, number, Array<[string, string, number]>, boolean]> = [
+    ['release tests leave room when they end', 2500, 1462, [], false],
+    ["another run's unqueued command leaves room when it ends", 2500, 0, [['b', 'b1', 1300]], false],
+    ['the coordinators alone fill it', 2900, 0, [], true],
+    ["only the run's own command could end", 2500, 0, [['a', 'a1', 1300]], true],
+    ['what could end is too small to make room', 2900, 200, [['b', 'b1', 200]], true],
+    ['it fits', 2000, 1462, [], true],
+  ];
+  for (const [name, totalMiB, releaseMiB, commands, starts] of cases) {
+    const s = setup();
+    learn(s);
+    s.see(totalMiB, commands, releaseMiB);
+    const asked = s.ask('a');
+    assert.equal(await asked(), starts, name);
+    s.see(1000, []);
+    assert.equal(await asked(), true, `${name}: room again`);
   }
 });
 
@@ -201,7 +242,14 @@ test('BULLPEN command gate: which commands take a slot', () => {
     ['git commit -m "fix tsc error"', false], ['git commit -m "a; npm test"', false], ['ls node_modules/jest', false], ['npm view x && echo build', false],
     ['cat <<\'E\' > notes.md\nnpm test\nE\necho done', false], ['echo ok # && npm test', false], ['git checkout -b npm-check', false],
   ];
-  for (const [command, heavy] of cases) assert.equal(isHeavyCommand(command), heavy, command);
+  const missedBefore: Array<[string, boolean]> = [
+    ['node scripts/compile.mjs', true], ['npm run knip', true], ['node --max-old-space-size=1500 node_modules/typescript/bin/tsc -p .', true],
+    ['node --import tsx scripts/build.ts', true], ['bash -lc "cd web && npm run build"', true], ['sh -c "git status"', false], ['bash scripts/check.sh', true], ['./scripts/build.sh --fast', true],
+    ['bash scripts/seed.sh', false], ['cat scripts/build.sh', false], ['setsid nohup npm test > log 2>&1 &', true], ['git ls-files | xargs -n 20 npx eslint', true], ['ls | xargs cat', false],
+    ['chromium --headless --screenshot=a.png http://localhost:3000', true], ['node /tmp/screenshots.mjs', true], ['python3 shot.py', true], ['python3 -m mypy src', true], ['python3 seed.py', false],
+    ['npx astro build', true], ['npx astro dev', false], [`bash -c "bash -c 'npm test'"`, true],
+  ];
+  for (const [command, heavy] of [...cases, ...missedBefore]) assert.equal(isHeavyCommand(command), heavy, `BULLPEN-690: ${command}`);
 });
 
 test('BULLPEN command gate: the hook waits for its turn over loopback, and lets the command run if Bullpen is gone', async () => {
@@ -273,7 +321,7 @@ test('BULLPEN command gate: a failing event log neither keeps a finished slot no
     },
     maxWaitMs: HOUR_MS,
   });
-  const see = (commands: CommandSample[]): void => gate.observe({ capBytes: 3000 * MIB, totalBytes: 2900 * MIB, commands });
+  const see = (commands: CommandSample[]): void => gate.observe({ capBytes: 3000 * MIB, totalBytes: 2900 * MIB, releaseTestBytes: 0, commands });
   const never = new AbortController().signal;
   see([]);
   await gate.acquire('a', 'npm test', never);
