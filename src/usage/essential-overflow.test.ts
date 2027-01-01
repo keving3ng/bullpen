@@ -225,7 +225,8 @@ test('BULLPEN-697: the pacer reports a limit rejection only until that limit res
   assert.equal(pacer.limitRejected(), false);
 });
 
-test('BULLPEN-697: concurrent essential calls cannot both reserve the last of the credit', async () => {
+test('BULLPEN-697: concurrent essential calls cannot both reserve the last of the credit', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: NOW });
   const db = openDatabase(':memory:');
   db.prepare("INSERT INTO events (ts, actor, kind, payload) VALUES (?, 'bullpen', 'overflow_run', ?)").run(NOW.toISOString(), JSON.stringify({ runId: 'earlier', costUsd: 95 }));
   let onKey = 0;

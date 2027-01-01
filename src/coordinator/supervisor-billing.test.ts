@@ -180,8 +180,9 @@ test('BULLPEN-337: a db write that fails after the coordinator starts still char
   }
 });
 
-test('BULLPEN-159: the API credit is skipped when its cap is 0, /apicredit is off, its key is missing or the month is spent', async () => {
+test('BULLPEN-159: the API credit is skipped when its cap is 0, /apicredit is off, its key is missing or the month is spent', async (t) => {
   const now = new Date('2026-12-15T17:00:00Z');
+  t.mock.timers.enable({ apis: ['Date'], now });
   const cases: [string, FakeOptions, (h: Harness) => Promise<void>][] = [
     ['cap 0', { failoverCaps: OPENROUTER_ONLY }, async () => undefined],
     ['/apicredit off', { failoverCaps: API_CREDIT_ONLY }, async (h) => void (await handleOwnerCommand(h.db, new Redactor(), '/apicredit off'))],
@@ -200,8 +201,9 @@ test('BULLPEN-159: the API credit is skipped when its cap is 0, /apicredit is of
   }
 });
 
-test('the monthly cap counts only this local month and this provider; one question notice per month (BULLPEN-80)', async () => {
+test('the monthly cap counts only this local month and this provider; one question notice per month (BULLPEN-80)', async (t) => {
   const now = new Date('2026-12-15T17:00:00Z');
+  t.mock.timers.enable({ apis: ['Date'], now });
   const paused = recordingPacer(PAUSED);
   const pending: Promise<unknown>[] = [];
   const sent: string[] = [];
@@ -237,8 +239,9 @@ test('the monthly cap counts only this local month and this provider; one questi
   assert.deepEqual(h.db.prepare('SELECT kind, sent FROM notices').all().map((r) => [r['kind'], r['sent']]), [['question', 1]]);
 });
 
-test('in-flight API-credit runs count their reservation toward the cap, P2 and P0 alike, under the overall run ceiling (BULLPEN-259)', async () => {
+test('in-flight API-credit runs count their reservation toward the cap, P2 and P0 alike, under the overall run ceiling (BULLPEN-259)', async (t) => {
   const now = new Date('2026-12-15T17:00:00Z');
+  t.mock.timers.enable({ apis: ['Date'], now });
   const paused = recordingPacer(PAUSED);
   const h = makeHarness({ fixture: 'stream-overflow-ok.jsonl', result: DONE_RESULT, pacer: () => paused.pacer, now, delayMs: 300, runLimits: CEILING_OF_THREE, failoverCaps: { apiCreditMonthlyUsd: 90, openrouterMonthlyUsd: 0 } });
   insertOverflowCost(h.db, now, 80);
