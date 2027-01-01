@@ -28,6 +28,7 @@ test('BULLPEN-193: a blocked ticket in a protected project is never moved back t
   states.set(ticket, {
     ticket: { id: ticket, projectId: 'bench', status: 'blocked', labels: [], version: 3 } as unknown as TicketState['ticket'],
     blocker: { cause: 'access_environment', reason: `Bullpen could not start the coordinator. ${outageReason('GitHub')}`, resolutionOwner: 'user' },
+    rawBlocker: { resolution: { owner: 'user' } },
   });
   recordOutageFailure(db, redactor, { project: 'bench', ticket, runId: 'run-1', service: 'GitHub', failedAt: FAILED_AT });
   const deps = {
@@ -54,6 +55,7 @@ test('BULLPEN-282: a held ticket (a Workbench hold label or a /hold) is never mo
     const state: TicketState = {
       ticket: { id: ticket, projectId: 'pour', status: 'blocked', labels, version: 3 } as unknown as TicketState['ticket'],
       blocker: { cause: 'access_environment', reason: `Bullpen could not start the coordinator. ${outageReason('GitHub')}`, resolutionOwner: 'user' },
+      rawBlocker: { resolution: { owner: 'user' } },
     };
     recordOutageFailure(db, redactor, { project: 'overpour', ticket, runId: 'run-1', service: 'GitHub', failedAt: FAILED_AT });
     if (heldInBullpen) placeHold(db, redactor, { ticket, reason: 'not now', actor: 'kevin', until: undefined, now: FAILED_AT });
@@ -79,6 +81,7 @@ test('BULLPEN-193: a run that failed only because GitHub was down is retried onc
     states.set(ticket, {
       ticket: { id: ticket, status: 'blocked', labels, version: 3 } as unknown as TicketState['ticket'],
       blocker: { cause: 'access_environment', reason: `Bullpen could not start the coordinator: Could not resolve host: github.com. ${outageReason('GitHub')}`, resolutionOwner: 'user' },
+      rawBlocker: { resolution: { owner: 'user' } },
     });
     recordOutageFailure(db, redactor, { project: 'bullpen', ticket, runId, service: 'GitHub', failedAt: clock });
   };
@@ -105,7 +108,8 @@ test('BULLPEN-193: a run that failed only because GitHub was down is retried onc
     if (rounds.at(-1)?.length === 1) fail('BULLPEN-1', `run-${rounds.length + 1}`);
   }
   assert.deepEqual(rounds, [[], ['BULLPEN-1'], [], ['BULLPEN-1'], []], 'each retry waits out its backoff (doubled for the second); after two, left blocked');
-  assert.deepEqual(updates, [['BULLPEN-1', { status: 'ready', blocker: null }], ['BULLPEN-1', { status: 'ready', blocker: null }]], 'the security ticket is never moved');
+  const readied = ['BULLPEN-1', { status: 'ready', blocker: null, off_kevin_list: { withdrawn: 'The run failed only because GitHub was down, and it answers again.' } }];
+  assert.deepEqual(updates, [readied, readied], 'the security ticket is never moved');
   assert.equal(outageRetryRefusal(db, 'BULLPEN-1', OUTAGE_NOW), undefined, 'after two retries Kevin may be asked');
 });
 
@@ -144,6 +148,7 @@ test('BULLPEN-238: a health check that throws counts as down and never stops the
     states.set(ticket, {
       ticket: { id: ticket, projectId: 'bullpen', status: 'blocked', labels: [], version: 1 } as unknown as TicketState['ticket'],
       blocker: { cause: 'access_environment', reason: `Bullpen could not start the coordinator. ${outageReason(service === 'vault' ? 'vault' : 'GitHub')}`, resolutionOwner: 'user' },
+      rawBlocker: { resolution: { owner: 'user' } },
     });
     recordOutageFailure(db, redactor, { project: 'bullpen', ticket, runId: `run-${ticket}`, service: service === 'vault' ? 'vault' : 'GitHub', failedAt: FAILED_AT });
   }
@@ -176,7 +181,7 @@ test('BULLPEN-239: a long setup error whose blocker reason Workbench caps or red
   const blocker = written[0]?.['blocker'] as { cause: string; reason: string };
   assert.ok(blocker.reason.length > 4000 && !blocker.reason.includes('ghp_secretvalue123'), 'a long, redacted reason');
   for (const cap of [200, 1000, 4000]) {
-    const state = { ticket: { id: 'BULLPEN-8', status: 'blocked', labels: [], version: 3 } as unknown as TicketState['ticket'], blocker: { ...blocker, reason: blocker.reason.slice(0, cap), resolutionOwner: 'user' } };
+    const state = { ticket: { id: 'BULLPEN-8', status: 'blocked', labels: [], version: 3 } as unknown as TicketState['ticket'], blocker: { ...blocker, reason: blocker.reason.slice(0, cap), resolutionOwner: 'user' }, rawBlocker: { resolution: { owner: 'user' } } };
     db.exec('DELETE FROM events');
     recordOutageFailure(db, redactor, { project: 'bullpen', ticket: 'BULLPEN-8', runId: `run-${cap}`, service: 'GitHub', failedAt: OUTAGE_NOW });
     const workbench = { getTicketState: async () => state, updateTicket: async () => state.ticket };
