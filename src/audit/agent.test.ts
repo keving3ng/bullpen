@@ -879,8 +879,33 @@ test('BULLPEN-747: a weekly audit that fails once is retried that week and does 
   await assert.rejects(run({}), /Workbench down/);
   const known = /AF-[0-9a-f]{10}/.exec(knownFindingsNote(s.db))?.[0];
   assert.ok(known, 'the next audit is told the finding the failed one filed');
+  for (const ticket of TICKETS.get(wbCalls)?.values() ?? []) ticket.status = 'done';
   await run({ finding_id: known, title: 'Lost report, worded differently' });
   assert.equal(wbCalls.filter((call) => call.method === 'createTicket').length, 1);
   const content = String((wbCalls.find((call) => call.method === 'createDocument')?.args[0] as Record<string, unknown>)['content']);
   assert.match(content, /Findings to date: 1 new, 0 open/);
+});
+
+test('BULLPEN-747: a finding remembered by a failed audit cannot be reported fixed before any report holds it', async () => {
+  const s = setup();
+  const capture: Capture = { options: [], tools: [], outputs: new Map() };
+  const evidence = [{ kind: 'event' as const, ref: String(s.eventId) }];
+  const wbCalls: WbCall[] = [];
+  const recording = recordingWorkbench(wbCalls);
+  let saves = 0;
+  const workbench = new Proxy(recording, {
+    get: (target, property: keyof WorkbenchClient) => property === 'createDocument' && (saves += 1) === 1
+      ? async () => Promise.reject(new Error('Workbench down'))
+      : target[property],
+  });
+  const run = (submitted: Record<string, unknown>): Promise<AuditResult | undefined> => runAudit({
+    query: scriptedQuery(capture, [['audit_runs', {}], ['submit_findings', submitted]]), db: s.db, redactor: s.redactor,
+    workbench, digest: NO_DIGEST, transcriptsDir: s.transcriptsDir, now: () => new Date(), buildServer: capturingServer(capture),
+  });
+  await assert.rejects(run({ findings: [{ ...finding(evidence, 'Lost report'), decision: 'none' }] }), /Workbench down/);
+  const known = /AF-[0-9a-f]{10}/.exec(knownFindingsNote(s.db))?.[0] ?? '';
+  const later = appendEvent(s.db, s.redactor, { actor: 'bullpen', kind: 'run_end', payload: {} });
+  await run({ findings: [{ ...finding(evidence, 'Another problem'), decision: 'none' }], verified_fixes: [{ finding_id: known, evidence: [{ kind: 'event', ref: String(later) }] }] });
+  const content = String((wbCalls.find((call) => call.method === 'createDocument')?.args[0] as Record<string, unknown>)['content']);
+  assert.match(content, /Findings to date: 1 new, 0 open, 0 waiting, 0 resolved/);
 });

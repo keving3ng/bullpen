@@ -171,11 +171,14 @@ function interventions(db: DatabaseSync, plan: LifecyclePlan, weeks: ReadonlyMap
     });
 }
 
+const RETRIED_SPAN_MS = 3 * 24 * 60 * 60 * 1000;
+
 function failedAuditsIn(db: DatabaseSync, window: AuditWindow): number {
   const row = db.prepare(
     "SELECT COUNT(*) AS n FROM events WHERE kind = 'audit' AND json_extract(payload, '$.status') IN ('failed', 'gave_up') "
-      + "AND json_extract(payload, '$.at') >= ? AND json_extract(payload, '$.at') <= ?",
-  ).get(window.start, window.end);
+      + "AND json_extract(payload, '$.at') >= ? AND json_extract(payload, '$.at') <= ? "
+      + "AND NOT (json_extract(payload, '$.status') = 'failed' AND json_extract(payload, '$.cadence') = 'weekly' AND json_extract(payload, '$.at') > ?)",
+  ).get(window.start, window.end, new Date(Date.parse(window.end) - RETRIED_SPAN_MS).toISOString());
   return row === undefined ? 0 : Number(row['n']);
 }
 

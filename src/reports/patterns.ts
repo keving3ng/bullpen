@@ -7,7 +7,7 @@ import {
 import type { AuditDeps, AuditSession } from '../audit/agent.js';
 import { emptyLedger, runCoverage } from '../audit/coverage.js';
 import type { RunCoverage } from '../audit/coverage.js';
-import { applyLifecycle, planLifecycle, readFinding, recordFindingDetails } from '../audit/findings-lifecycle.js';
+import { applyLifecycle, planLifecycle, readFinding, recordFindingDetails, recordPendingFindings } from '../audit/findings-lifecycle.js';
 import type { FindingObservation, LifecyclePlan } from '../audit/findings-lifecycle.js';
 import { evidenceExists, FINDING_SCHEMA, MAX_FINDINGS, MAX_VERIFIED_FIXES, VERIFIED_FIX_SCHEMA } from '../audit/report.js';
 import type { TestSources } from '../audit/test-review.js';
@@ -321,6 +321,7 @@ async function draftReport(deps: PatternsDeps, session: PatternSession, window: 
   await recordLessons({ db, redactor, projects, memory: deps.memory, eventsRead: session.ledger?.events ?? new Set(), now: deps.now() }, submission.lessons ?? []);
   const lessons = lessonReport(db, projects, deps.now());
   const urgent = plan.observations.filter((observation) => patterns.get(observation.finding)?.urgent !== undefined);
+  recordPendingFindings(db, { ...plan, observations: urgent });
   const actions = await actOnFindings({ db, workbench, redactor, projectId: AUDIT_WORKBENCH_PROJECT, listed: session.listed ?? new Set() }, urgent);
   for (const observation of urgent) {
     const ticket = actions.get(observation.id)?.ticket;

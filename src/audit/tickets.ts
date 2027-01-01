@@ -76,7 +76,7 @@ function create(deps: TicketDeps, observation: FindingObservation, key: string):
 }
 
 function needsAnother(observation: FindingObservation, ticket: WorkbenchTicket): boolean {
-  if (ticket.status === 'done') return observation.previous === undefined || observation.recurrence;
+  if (ticket.status === 'done') return !observation.filedBefore || observation.recurrence;
   return ticket.status !== 'cancelled' && needsKevin(observation) && !hasHumanHold(ticket);
 }
 

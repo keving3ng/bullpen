@@ -43,6 +43,7 @@ export interface FindingObservation {
   previous: FindingRecord | undefined;
   next: FindingState;
   evidence: DatedEvidence[];
+  filedBefore: boolean;
   recurrence: boolean;
   regression: boolean;
   tickets: string[];
@@ -182,14 +183,17 @@ function observe(db: DatabaseSync, id: string, finding: Finding, waitingTickets:
   const record = readFinding(db, id);
   const previous = record === undefined || record.reports === 0 ? undefined : record;
   const evidence = datedEvidence(db, finding.evidence);
-  const seen = previous === undefined ? new Set<string>() : seenEvidence(db, id);
-  const recurrence = previous !== undefined && evidence.some((item) => !seen.has(`${item.kind}:${item.ref}`));
+  const filedBefore = record !== undefined;
+  const seen = filedBefore ? seenEvidence(db, id) : new Set<string>();
+  const recurrence = filedBefore && evidence.some((item) => !seen.has(`${item.kind}:${item.ref}`));
   const fixedAt = previous === undefined ? undefined : fixedThrough(db, previous);
   const regression = fixedAt !== undefined && evidence.some((item) => item.at !== undefined && item.at > fixedAt);
   const tickets = evidenceTickets(db, finding.evidence);
   const waiting = tickets.some((ticket) => waitingTickets.has(ticket));
-  return { id, finding, previous, next: nextState(previous, regression, waiting), evidence, recurrence, regression, tickets };
+  return { id, finding, previous, next: nextState(previous, regression, waiting), evidence, filedBefore, recurrence, regression, tickets };
 }
+
+const PENDING_DOC = 'pending';
 
 export function recordPendingFindings(db: DatabaseSync, plan: LifecyclePlan): void {
   const insert = db.prepare(
@@ -198,6 +202,7 @@ export function recordPendingFindings(db: DatabaseSync, plan: LifecyclePlan): vo
   );
   for (const { id, finding, previous, evidence } of plan.observations) {
     if (previous !== undefined) continue;
+    storeEvidence(db, id, PENDING_DOC, 'observed', evidence);
     insert.run(id, finding.category, finding.title, plan.observedAt, plan.observedAt, latest(evidence.map((item) => item.at)) ?? null);
   }
 }
@@ -206,7 +211,7 @@ function decideFix(db: DatabaseSync, fix: VerifiedFix, reported: ReadonlySet<str
   const evidence = datedEvidence(db, fix.evidence);
   const refuse = (reason: string): FixDecision => ({ id: fix.finding_id, accepted: false, reason, evidence });
   const known = readFinding(db, fix.finding_id);
-  if (known === undefined) return refuse('no finding has this id');
+  if (known === undefined || known.reports === 0) return refuse('no finding has this id');
   if (known.state === 'resolved') return refuse('already resolved');
   if (reported.has(fix.finding_id)) return refuse('this report also observes the finding');
   if (!coverageComplete) return refuse('this audit did not read every run in its window');
@@ -285,6 +290,7 @@ function applyObservation(db: DatabaseSync, plan: LifecyclePlan, docId: string, 
   db.prepare(
     'INSERT INTO audit_finding_observations (finding_id, doc_id, cadence, window_start, window_end, observed_at, state) VALUES (?, ?, ?, ?, ?, ?, ?)',
   ).run(id, docId, plan.window.cadence, plan.window.start, plan.window.end, plan.observedAt, observation.next);
+  db.prepare('DELETE FROM audit_finding_evidence WHERE finding_id = ? AND doc_id = ?').run(id, PENDING_DOC);
   storeEvidence(db, id, docId, 'observed', observation.evidence);
 }
 
