@@ -1,13 +1,18 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
+import fs, { mkdtempSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { linuxOnly } from '../linux-only.js';
 import { endRelease, insertRelease } from '../release/store.js';
+import { readTreeCpuMs } from '../coordinator/resource-guard.js';
 import { runTimed } from '../release/timed-command.js';
 import { openDatabase } from '../store/db.js';
-import { processCpu, treeCpuMs } from './process-cpu.js';
+import { processCpu } from './process-cpu.js';
 import { loopTrace, releaseTraces } from './release-trace.js';
 import { createTracer, LOOP_TRACE, spansOf } from './spans.js';
 import type { Span } from './spans.js';
@@ -133,28 +138,70 @@ test('BULLPEN-562: processor time covers a command\'s children, also in their ow
   const parent = `require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(busy)}], { detached: true, stdio: 'ignore' }); process.stdin.resume().on('end', () => process.exit());`;
   const child = spawn(process.execPath, ['-e', parent], { stdio: ['pipe', 'ignore', 'ignore'] });
   const pid = child.pid ?? 0;
-  const cpu = processCpu(20);
+  let latest = 0;
+  const cpu = processCpu(20, async (root) => {
+    const spent = await readTreeCpuMs(root);
+    latest = spent ?? latest;
+    return spent;
+  });
   cpu.watch(pid);
   try {
-    while ((treeCpuMs(pid) ?? 0) < 400) await new Promise((resolve) => setTimeout(resolve, 20));
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    while (latest < 400) await new Promise((resolve) => setTimeout(resolve, 20));
     assert.ok((cpu.spentMs() ?? 0) >= 400, 'the detached busy child is counted');
   } finally {
     execFileSync('pkill', ['-KILL', '-P', String(pid)]);
     child.stdin.end();
     await once(child, 'exit');
   }
-  assert.equal(treeCpuMs(pid), undefined, 'a process that is gone has no reading');
+  assert.equal(await readTreeCpuMs(pid), undefined, 'a process that is gone has no reading');
 });
 
-test('BULLPEN-562: a timed release command records its step with a processor reading', linuxOnly('reads processor time from /proc'), async (t) => {
+test('BULLPEN-562, BULLPEN-860: a timed release command gets its processor reading without a /proc read on the main thread', linuxOnly('reads processor time from /proc'), async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'bullpen-trace-'));
+  const finish = join(dir, 'finish');
+  const mainThreadReads: unknown[] = [];
+  for (const name of ['readdirSync', 'readFileSync'] as const) {
+    const original = fs[name] as (...args: unknown[]) => unknown;
+    t.mock.method(fs, name, (...args: unknown[]) => {
+      if (String(args[0]).startsWith('/proc')) mainThreadReads.push(args[0]);
+      return original(...args);
+    });
+  }
+  syncBuiltinESMExports();
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+    fs.rmSync(dir, { recursive: true });
+  });
   t.mock.timers.enable({ apis: ['setInterval'] });
   const db = openDatabase(':memory:');
   const steps = createTracer(db, Date.now, assert.ifError)('a');
-  const command = { args: [process.execPath, '-e', ''], cwd: '/', env: {}, timeoutMs: MINUTE_MS };
+  const command = { args: ['sh', '-c', 'while [ ! -e "$0" ]; do sleep 0.05; done', finish], cwd: '/', env: { PATH: process.env['PATH'] ?? '' }, timeoutMs: MINUTE_MS };
   const running = runTimed(steps, 'install', command, undefined, new AbortController().signal);
   t.mock.timers.tick(MINUTE_MS);
+  await readTreeCpuMs(process.pid);
+  fs.writeFileSync(finish, '');
   const { code } = await running;
   const [span] = spansOf(db, 'a');
   assert.deepEqual([code, span?.step, typeof span?.cpuMs], [0, 'install', 'number']);
+  assert.deepEqual(mainThreadReads, []);
+});
+
+test('BULLPEN-860: a stalled processor read is not repeated, and one that fails leaves the step unmeasured', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const replies: Array<{ resolve: (spentMs: number) => void; reject: (error: Error) => void }> = [];
+  const cpu = processCpu(1, () => new Promise((resolve, reject) => replies.push({ resolve, reject })));
+  const settle = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
+  cpu.watch(1);
+  t.mock.timers.tick(5);
+  assert.equal(replies.length, 1, 'no second read while the first is stalled');
+  replies[0]?.resolve(700);
+  await settle();
+  t.mock.timers.tick(1);
+  assert.equal(replies.length, 2, 'sampling goes on after the stall');
+  replies[1]?.reject(new Error('trace /proc worker: treeCpu timed out'));
+  await settle();
+  t.mock.timers.tick(5);
+  assert.equal(replies.length, 2, 'sampling stops after a failed read');
+  assert.equal(cpu.spentMs(), undefined, 'a failed read is not shown as a low reading');
 });

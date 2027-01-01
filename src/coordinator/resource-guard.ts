@@ -551,11 +551,12 @@ export function memoryCapBytes(explicitMiB: number | undefined, limitBytes: numb
 
 export { parseProcEntry } from './proc-ops.js';
 
-const WORKER_LIST_TIMEOUT_MS = 5_000;
+const WORKER_SCAN_TIMEOUT_MS = 5_000;
 const WORKER_CALL_TIMEOUT_MS = 1_000;
 const MAX_STUCK_WORKERS = 3;
+const PROC_WORKER_URL = new URL('./proc-worker.js', import.meta.url);
 
-type WorkerRequest = { op: 'list' } | { op: 'cmdline'; pid: number } | { op: 'oom'; pid: number; startTicks: number; value: number };
+type WorkerRequest = { op: 'list' } | { op: 'cmdline'; pid: number } | { op: 'treeCpu'; pid: number } | { op: 'oom'; pid: number; startTicks: number; value: number };
 
 class BoundedWorker {
   private worker: Worker | undefined;
@@ -624,12 +625,12 @@ class BoundedWorker {
   }
 }
 
-export function createWorkerProcSource(workerUrl: URL = new URL('./proc-worker.js', import.meta.url)): ProcSource {
+export function createWorkerProcSource(workerUrl: URL = PROC_WORKER_URL): ProcSource {
   const poll = new BoundedWorker(workerUrl, 'poll');
   const aux = new BoundedWorker(workerUrl, 'aux');
   return {
     async list() {
-      return (await poll.call({ op: 'list' }, WORKER_LIST_TIMEOUT_MS)) as ProcEntry[];
+      return (await poll.call({ op: 'list' }, WORKER_SCAN_TIMEOUT_MS)) as ProcEntry[];
     },
     async cmdline(pid) {
       return (await aux.call({ op: 'cmdline', pid }, WORKER_CALL_TIMEOUT_MS)) as string;
@@ -646,6 +647,12 @@ export function createWorkerProcSource(workerUrl: URL = new URL('./proc-worker.j
 }
 
 export const realProcSource: ProcSource = createWorkerProcSource();
+
+const traceWorker = new BoundedWorker(PROC_WORKER_URL, 'trace');
+
+export async function readTreeCpuMs(pid: number): Promise<number | undefined> {
+  return (await traceWorker.call({ op: 'treeCpu', pid }, WORKER_SCAN_TIMEOUT_MS)) as number | undefined;
+}
 
 const NOTIFY_TIMEOUT_SECONDS = 2;
 

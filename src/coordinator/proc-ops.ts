@@ -10,6 +10,10 @@ const STAT_STIME_INDEX = 12;
 const STAT_CUTIME_INDEX = 13;
 const STAT_CSTIME_INDEX = 14;
 const KIB = 1024;
+const STAT_PPID_INDEX = 1;
+const STAT_CPU_INDEXES = [STAT_UTIME_INDEX, STAT_STIME_INDEX, STAT_CUTIME_INDEX, STAT_CSTIME_INDEX];
+const TICK_MS = 1000 / CLOCK_TICKS_PER_SECOND;
+const GONE_CODES: readonly unknown[] = ['ENOENT', 'ESRCH'];
 
 function statusField(status: string, name: string): string | undefined {
   const line = status.split('\n').find((candidate) => candidate.startsWith(`${name}:`));
@@ -63,6 +67,38 @@ export function listProcesses(): ProcEntry[] {
     if (entry !== undefined) entries.push(entry);
   }
   return entries;
+}
+
+interface CpuStat {
+  pid: number;
+  parent: number;
+  cpuMs: number;
+}
+
+function isNotFoundProcess(error: unknown): boolean {
+  return error instanceof Error && 'code' in error && GONE_CODES.includes(error.code);
+}
+
+function cpuStatOf(pid: number): CpuStat | undefined {
+  let text: string;
+  try {
+    text = readFileSync(`${PROC}/${pid}/stat`, 'latin1');
+  } catch (error) {
+    if (isNotFoundProcess(error)) return undefined;
+    throw error;
+  }
+  const fields = text.slice(text.lastIndexOf(')') + 2).split(' ').map(Number);
+  const ticks = STAT_CPU_INDEXES.reduce((sum, at) => sum + (fields[at] ?? 0), 0);
+  return { pid, parent: fields[STAT_PPID_INDEX] ?? 0, cpuMs: ticks * TICK_MS };
+}
+
+export function treeCpuMs(root: number): number | undefined {
+  const stats = readdirSync(PROC).filter((name) => NUMERIC.test(name)).flatMap((name) => cpuStatOf(Number(name)) ?? []);
+  const own = stats.find(({ pid }) => pid === root);
+  if (own === undefined) return undefined;
+  const tree = [own];
+  for (const member of tree) tree.push(...stats.filter(({ parent }) => parent === member.pid));
+  return tree.reduce((sum, { cpuMs }) => sum + cpuMs, 0);
 }
 
 export function readCmdline(pid: number): string {

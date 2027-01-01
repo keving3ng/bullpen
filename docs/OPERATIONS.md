@@ -3446,9 +3446,10 @@ The UI is read-only (Plan C): nothing in it changes state or sends to Telegram.
     the processor time of its processes is at least half its length, `waiting` when it is less or when the work is
     elsewhere (the reviewer, Keg, running agents), and `unmeasured` when the time was not recorded. Releases from before
     this shipped have only the stages in the event log, so their tests, review and build are one `unmeasured` step. A
-    command's processor time is read from `/proc` every 2 s, so it is slightly low; a scheduling step's is the whole
-    Bullpen process's, so it is an upper bound. Spans are in `trace_spans`, kept 14 days. A trace that cannot be written is
-    an `error` event (stage `trace`) and never stops a release or a heartbeat.
+    command's processor time is read from `/proc` every 2 s (in a worker thread, see "Command limits"), so it is slightly
+    low; a scheduling step's is the whole Bullpen process's, so it is an upper bound. Spans are in
+    `trace_spans`, kept 14 days. A trace that cannot be written is an `error` event (stage `trace`) and never stops
+    a release or a heartbeat.
   - `/api/directives`: every directive, active or not. An inactive standing directive (Leon's proposal, or a
     revoked rule) has `untrusted: true`: its text is Leon's, shown (with a chat session) so Kevin can approve it.
     Without a session there is no `text`, except built-in rule 0.
@@ -3790,11 +3791,13 @@ so one command cannot starve the container.
   synchronously on their own threads (`src/coordinator/proc-worker.ts`). They never run on the event loop or in
   libuv's shared thread pool, so a blocked read cannot stall Bullpen's own file I/O. The poll has its own worker. A
   stopped command's `cmdline` (which takes the target's memory lock, so a hog in reclaim can stall it) and the
-  `oom_score_adj` writes use a second one, so their stalls never hold up the poll. Each call has a timeout: 5 s for the
-  poll, 1 s for the others. On a timeout the worker is abandoned once, however many of its calls timed out, and the next
-  call starts a fresh worker. While 3 abandoned threads of one kind are still blocked in the kernel, its calls fail at
+  `oom_score_adj` writes use a second one, so their stalls never hold up the poll. The processor-time
+  samples of release commands (`src/trace/process-cpu.ts`) use a third one; a sample that fails or times out leaves
+  its step `unmeasured` and records no event. Each call has a timeout: 5 s for the poll and the samples, 1 s for the
+  others. On a timeout the worker is abandoned once, however many of its calls timed out, and the next call starts a
+  fresh worker. While 3 abandoned threads of one kind are still blocked in the kernel, its calls fail at
   once instead of starting more threads. They work again as soon as one of those threads exits, so the guard is never
-  switched off for good. Each failure is one `error` event (`stage: resource_limit`), and the heartbeat reports it to
+  switched off for good. Each guard failure is one `error` event (`stage: resource_limit`), and the heartbeat reports it to
   Leon.
   The poll reads only `status` and `stat`, which do not take the process's memory lock.
   Processes are identified by pid plus start time, so a reused pid is never taken for a run's `claude`. A *command* is one child subtree of a run's `claude` process. That covers each Bash
