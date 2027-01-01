@@ -390,7 +390,9 @@ Push-deploy health check (BULLPEN-35): after a `done` run on a `push` project wi
 probes that URL every 60 s for up to 15 minutes in the background. Three failed probes in a row (a non-200
 or a network error) make the deploy unhealthy: Bullpen files one P1 Ready ticket
 `Rollback needed: <project> <short sha>` (label `push-health`, idempotent per project and commit) and sends one
-`exception` notice. It never reverts anything. The result is logged as a `health` event
+`exception` notice. The watch never ends on a failed probe: it keeps checking until one passes or three in a row
+fail. When it ends on a pass but at least a third of its probes failed, the result is `unstable`: one `exception`
+notice gives the count, and no ticket is filed (BULLPEN-853). It never reverts anything. The result is logged as a `health` event
 (`source: push_deploy`). A watch in progress is lost if Bullpen restarts.
 
 The morning brief reads Bullpen's self-deploys since the last report with the minter token from Keg's

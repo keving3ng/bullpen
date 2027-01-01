@@ -23,6 +23,7 @@ export const MESSAGES = {
   'docs.changed_outside': { asksKevin: false },
   'deploy.paused': { asksKevin: false },
   'push_health.unhealthy': { asksKevin: false },
+  'push_health.unstable': { asksKevin: false },
   'healer.gave_up': { asksKevin: false },
   'rotation.failed': { asksKevin: false },
   'rotation.kevin_fix': { asksKevin: true },

@@ -702,7 +702,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
         logError,
       });
       const tracked: Promise<void> = watching.then(
-        (result) => record('health', { source: 'push_deploy', result, ok: result !== 'unhealthy', commit: commit ?? null }),
+        (result) => record('health', { source: 'push_deploy', result, ok: result === 'healthy' || result === 'skipped', commit: commit ?? null }),
         (error: unknown) => logError('push_health', error instanceof Error ? error.message : String(error)),
       ).finally(() => pushWatches.delete(tracked));
       pushWatches.add(tracked);

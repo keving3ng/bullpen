@@ -141,3 +141,25 @@ test('a failure confirmed as shutdown begins is still filed and noticed', async 
   assert.equal(h.tickets.length, 1);
   assert.equal(h.notices.length, 1);
 });
+
+test('BULLPEN-853: a watch never ends healthy on failed checks, and a high share of failures is reported as unstable', async () => {
+  const planned = PUSH_HEALTH_TIMEOUT_MS / PUSH_HEALTH_INTERVAL_MS;
+  const passes = (count: number): ProbeOutcome[] => Array.from({ length: count }, () => OK);
+  const repeated = (pattern: ProbeOutcome[]): ProbeOutcome[] => Array.from({ length: planned }, (_, index) => pattern[index % pattern.length] ?? OK);
+  const cases: { name: string; outcomes: ProbeOutcome[]; result: string; probes: number; tickets: number; notice?: RegExp }[] = [
+    { name: 'ends on two failures and keeps failing', outcomes: [...passes(planned - 2), DOWN], result: 'unhealthy', probes: planned + 1, tickets: 1, notice: /is unhealthy .*HTTP 502/ },
+    { name: 'ends on one failure and keeps failing', outcomes: [...passes(planned - 1), DOWN], result: 'unhealthy', probes: planned + 2, tickets: 1, notice: /is unhealthy .*HTTP 502/ },
+    { name: 'ends on two failures, then passes', outcomes: [...passes(planned - 2), DOWN, DOWN, OK], result: 'healthy', probes: planned + 1, tickets: 0 },
+    { name: 'fails two of every three checks', outcomes: repeated([DOWN, DOWN, OK]), result: 'unstable', probes: planned, tickets: 0, notice: /is unstable .*failed 10 of 15 health checks \(last failure: HTTP 502\)/ },
+    { name: 'fails every second check', outcomes: repeated([OK, DOWN]), result: 'unstable', probes: planned, tickets: 0, notice: /failed 7 of 15/ },
+    { name: 'fails four of fifteen checks', outcomes: [DOWN, DOWN, OK, DOWN, DOWN, OK], result: 'healthy', probes: planned, tickets: 0 },
+  ];
+  for (const { name, outcomes, result, probes, tickets, notice } of cases) {
+    const h = harness(outcomes);
+    assert.equal(await checkPushDeploy(project(), COMMIT, h.deps), result, name);
+    assert.equal(h.probes.length, probes, name);
+    assert.equal(h.tickets.length, tickets, name);
+    assert.equal(h.notices.length, notice === undefined ? 0 : 1, name);
+    if (notice !== undefined) assert.match(h.notices[0]?.text ?? '', notice, name);
+  }
+});
