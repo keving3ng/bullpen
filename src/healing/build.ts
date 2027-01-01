@@ -13,7 +13,7 @@ import { capFingerprint, capReleasedSince, lastCap, CAP_CONDITION, CAP_LABEL, CA
 import { Healer, HEALING_KIND } from './healer.js';
 import type { Condition, ConditionId } from './healer.js';
 import { KEVIN_ACTION, staysStoppedBlocker } from '../kevin-hold.js';
-import { endedWait, offKevinListField } from '../off-kevin-list.js';
+import { endedWait, needsKevinFirst, offKevinListField } from '../off-kevin-list.js';
 import { isFinalStatus } from '../workbench-contract.js';
 
 const CAP_ENDED_WAIT = "Bullpen's self-check stopped retrying this ticket, so it no longer waits for a result.";
@@ -203,9 +203,11 @@ export async function blockRepeatedTicket(workbench: Pick<WorkbenchClient, 'getT
   const cause = `Bullpen's self-check stopped retrying: ${reason}`;
   const fingerprint = capFingerprint(state.ticket);
   if (state.ticket.status === 'blocked') return capAlreadyBlocked(workbench, state, fingerprint, onCapped);
+  if (needsKevinFirst(state)) return 'left alone: the ticket waits for an answer from Kevin';
+  const lifted = offKevinListField(endedWait(FIXED_TEXT, state, CAP_ENDED_WAIT));
   if (state.ticket.labelsUnreadable === true) {
     const blocker = staysStoppedBlocker(cause, new Date(nowMs), KEVIN_ACTION, 'resource');
-    await workbench.updateTicket(ticket, state.ticket.version, { status: 'blocked', blocker });
+    await workbench.updateTicket(ticket, state.ticket.version, { status: 'blocked', blocker, ...lifted });
     return 'marked the ticket blocked with the cause; its labels were unreadable, so it stays blocked for Leon';
   }
   const labels = state.ticket.labels.includes(CAP_LABEL) ? state.ticket.labels : [...state.ticket.labels, CAP_LABEL];
@@ -219,7 +221,7 @@ export async function blockRepeatedTicket(workbench: Pick<WorkbenchClient, 'getT
       condition: { kind: 'hold_cleared', label: CAP_LABEL },
     },
   };
-  await workbench.updateTicket(ticket, state.ticket.version, { status: 'blocked', labels, blocker, ...offKevinListField(endedWait(FIXED_TEXT, state, CAP_ENDED_WAIT)) });
+  await workbench.updateTicket(ticket, state.ticket.version, { status: 'blocked', labels, blocker, ...lifted });
   onCapped(fingerprint);
   return `marked the ticket blocked with the cause (it was ${state.ticket.status})`;
 }

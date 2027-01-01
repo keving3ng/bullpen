@@ -61,6 +61,10 @@ function mayNeedKevinsAnswer(state: TicketState): boolean {
   return state.ticket.status === BLOCKED_STATUS && mayNameStepForKevin(state);
 }
 
+export function needsKevinFirst(state: TicketState): boolean {
+  return isOnKevinsList(state) && mayNeedKevinsAnswer(state);
+}
+
 export function endedWait(redactor: TextRedactor, state: TicketState, why: string): OffKevinList | undefined {
   return isOnKevinsList(state) && !mayNeedKevinsAnswer(state) ? withdrawnBecause(redactor, why) : undefined;
 }

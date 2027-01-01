@@ -3,6 +3,7 @@ import { NEXT_AGENT_NOTE } from '../clients/comment-parts.js';
 import type { ConfirmedTickets, LiveReleaseRecorder, TicketState, WorkbenchClient } from '../clients/workbench.js';
 import { errorMessage } from '../errors.js';
 import { isMarkedHeld } from '../kevin-hold.js';
+import { whenOnKevinsList, withdrawnBecause } from '../off-kevin-list.js';
 import { secondCheckBlocker, waitsOnSecondCheck } from '../second-agent.js';
 import { appendEvent } from '../store/events.js';
 import { activeHold } from '../store/holds.js';
@@ -117,7 +118,8 @@ async function postMissing(deps: SecondCheckDeps, ticket: string, missing: strin
 async function queueCheck(deps: SecondCheckDeps, state: TicketState): Promise<string> {
   record(deps, state.ticket.id, { stage: WANTED });
   const reason = `The release is live, but ${UNREACHED} yet. Bullpen tries again.`;
-  await deps.workbench.updateTicket(state.ticket.id, state.ticket.version, { status: 'blocked', blocker: secondCheckBlocker(reason, deps.confirm.now()) });
+  const withdrawn = withdrawnBecause(deps.redactor, `The release wait no longer needs Kevin: a second agent checks the work. ${reason}`);
+  await deps.workbench.updateTicket(state.ticket.id, state.ticket.version, { status: 'blocked', blocker: secondCheckBlocker(reason, deps.confirm.now()), ...whenOnKevinsList(state, withdrawn) });
   return 'for a second check';
 }
 

@@ -4,7 +4,7 @@ import type { ProjectConfig } from '../config.js';
 import { isForegroundHandoff } from '../reroute/label.js';
 import { isHumanOnlyTicket, protectedUnblockRefusal } from '../dispatch-authority.js';
 import { appendEvent } from '../store/events.js';
-import { endedWait, offKevinListField } from '../off-kevin-list.js';
+import { endedWait, needsKevinFirst, offKevinListField } from '../off-kevin-list.js';
 import type { Redactor } from '../store/redact.js';
 import { unblockRefusal } from './ticket-decisions.js';
 import type { TicketBlocker } from '../clients/workbench.js';
@@ -55,6 +55,7 @@ async function unblockOne(deps: DependencyUnblockDeps, candidate: WorkbenchTicke
   if (protectedUnblockRefusal(state.ticket, deps.projects) !== undefined) return undefined;
   if (!(state.ticket.dependsOn ?? []).includes(dependency)) return undefined;
   if (configChange && (await statusOf(dependency)) === CANCELLED_STATUS) return handBackCancelled(deps, state.ticket, dependency);
+  if (needsKevinFirst(state)) return undefined;
   if ((await statusOf(dependency)) === CANCELLED_STATUS) return handBackToTriage(deps, state, dependency);
   if ((await statusOf(dependency)) !== DONE_STATUS) return undefined;
   for (const id of new Set([...(state.ticket.dependsOn ?? []), ...(state.ticket.blockedBy ?? [])])) {

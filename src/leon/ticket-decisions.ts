@@ -480,13 +480,14 @@ function changedDespiteFailure(deps: TicketDecisionDeps, ticket: string, lifted:
 }
 
 export async function applyTicketAnswer(deps: TicketDecisionDeps, origin: TurnOrigin, answer: TicketAnswer): Promise<string | undefined> {
-  if (!isTypedByKevin(origin)) return undefined;
+  const said = kevinAnswerOf(deps.redactor, origin, answer.answer);
+  if (!isTypedByKevin(origin) || said === undefined) return undefined;
   if (isAnswered(deps.db, answer.ask.eventId)) return undefined;
   const { ticket } = answer.ask;
   const lifted = (answer.resolves || WORK_HERE_PATTERN.test(answer.answer.trim())) && liftElsewhereHold(deps.db, deps.redactor, ticket, deps.now());
   let applied: Applied;
   try {
-    applied = await writeAnswer(deps, answer, kevinAnswerOf(deps.redactor, origin, answer.answer));
+    applied = await writeAnswer(deps, answer, said);
   } catch (error) {
     if (!(error instanceof WorkbenchError)) throw error;
     return `${ticket}: Bullpen could not apply Kevin's answer (Workbench ${error.status}); ${changedDespiteFailure(deps, ticket, lifted)}.`;

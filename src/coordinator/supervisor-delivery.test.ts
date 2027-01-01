@@ -946,6 +946,19 @@ test('BULLPEN-163: a legacy PR ticket still in review is finished from there; a 
   }
 });
 
+test('BULLPEN-711: a decided PR leaves a review that asks Kevin something on his list, and finishes the ticket once he answered', async () => {
+  for (const [decided, status] of [[{ state: 'closed', merged: true, mergeCommitSha: 'a'.repeat(40) }, 'done'], [{ state: 'closed' }, 'blocked']] as const) {
+    const h = prHarness({ pullViews: [pullView(), pullView(decided), pullView(decided)] });
+    await dispatchAndWait(h);
+    h.ticketStates.set(TICKET_ID, { status: 'review', blocker: undefined, asksForReview: true });
+    await h.sup.recheckPullRequests();
+    assert.equal(patches(h).length, 1, `${status}: only the park was written`);
+    h.ticketStates.set(TICKET_ID, { status: 'review', blocker: undefined });
+    await h.sup.recheckPullRequests();
+    assert.equal(patches(h).at(-1)?.['status'], status);
+  }
+});
+
 test('BULLPEN-163: Workbench refusing (403) a legacy review ticket ends the watch with one notice instead of retrying', async () => {
   const notices: Notice[] = [];
   const updateErrors: number[] = [];

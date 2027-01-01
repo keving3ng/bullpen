@@ -1104,6 +1104,20 @@ test('BULLPEN-845: at release, a missing part returns the ticket and an unreache
   assert.equal(h.tickets['BULLPEN-127']?.status, 'done');
 });
 
+test('BULLPEN-711: a release question Kevin was asked says why it left his list when its work waits for a second check', async () => {
+  const asked: FakeTicket = { status: 'blocked', blocker: { cause: 'user_input', reason: "self-deploy waiting for Kevin's approval (keg-stamper): 1234", resolutionOwner: 'user' } };
+  const h = setup({
+    judge: async ({ ticket: id, shipped }) => {
+      if (id !== 'BULLPEN-127') return delivered(shipped);
+      h.tickets[id] = asked;
+      return { kind: 'later', why: 'unreached' };
+    },
+  });
+  await h.beats(2);
+  const written = h.updates.filter((update) => update.id === 'BULLPEN-127');
+  assert.deepEqual(written.map((update) => update.patch['off_kevin_list']), [{ withdrawn: 'The release wait no longer needs Kevin: a second agent checks the work. The release is live, but the second agent could not be reached yet. Bullpen tries again.' }]);
+});
+
 test('BULLPEN-163 (review 1): a failed release is never retried for the same main commit and Kevin hears once; a new commit ships', async () => {
   const cases: Array<[string, Setup]> = [
     ['tests failed before Keg (exit 5) with one ticket on main', { accepted: false, subjects: ['BULLPEN-94: setup timing'], outcome: { step: 'self-deploy', code: 5, output: 'self-deploy failed: tests failed' } }],

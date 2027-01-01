@@ -109,12 +109,12 @@ test('BULLPEN-193: a run that failed only because GitHub was down is retried onc
   assert.equal(outageRetryRefusal(db, 'BULLPEN-1', OUTAGE_NOW), undefined, 'after two retries Kevin may be asked');
 });
 
-test('BULLPEN-711: an outage retry that lifts a wait on Kevin says why, unless the wait names a step for him', async () => {
+test('BULLPEN-711: an outage retry that lifts a wait on Kevin says why, and one that names a step for him stays with him', async () => {
   const lifted = { withdrawn: 'The run failed only because GitHub was down, and it answers again.' };
-  const cases: Array<[string, Record<string, unknown>, Record<string, unknown>]> = [
-    ['his, no step named', { owner: 'user', user_action: '' }, { off_kevin_list: lifted }],
-    ['his, with a step', { owner: 'user', user_action: '1. Renew the key' }, {}],
-    ['an agent\'s', { owner: 'agent' }, {}],
+  const cases: Array<[string, Record<string, unknown>, Record<string, unknown>[]]> = [
+    ['his, no step named', { owner: 'user', user_action: '' }, [{ status: 'ready', blocker: null, off_kevin_list: lifted }]],
+    ['his, with a step', { owner: 'user', user_action: '1. Renew the key' }, []],
+    ['an agent\'s', { owner: 'agent' }, [{ status: 'ready', blocker: null }]],
   ];
   for (const [label, resolution, expected] of cases) {
     const db = openDatabase(':memory:');
@@ -131,7 +131,7 @@ test('BULLPEN-711: an outage retry that lifts a wait on Kevin says why, unless t
       db, redactor, now: () => OUTAGE_NOW, healthy: async () => true, isProtectedTicket: () => false,
       workbench: { getTicketState: async () => state, updateTicket: async (_id, _version, patch) => { updates.push(patch); return state.ticket; } },
     });
-    assert.deepEqual(updates, [{ status: 'ready', blocker: null, ...expected }], label);
+    assert.deepEqual(updates, expected, label);
   }
 });
 

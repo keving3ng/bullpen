@@ -4,7 +4,7 @@ import type { TicketState, WorkbenchClient, WorkbenchTicket } from '../clients/w
 import type { ProjectConfig } from '../config.js';
 import { reportSafely, sleepUnlessAborted } from '../async.js';
 import { errorMessage } from '../errors.js';
-import { endedWait, offKevinListField } from '../off-kevin-list.js';
+import { endedWait, needsKevinFirst, offKevinListField } from '../off-kevin-list.js';
 import { SELF_DEPLOY_SERVICE } from '../selfdeploy/submit.js';
 import { appendEvent } from '../store/events.js';
 import { activeHold } from '../store/holds.js';
@@ -179,7 +179,7 @@ async function retryOne(deps: DeployRetryDeps, retry: ScheduledRetry): Promise<b
   if (activeHold(deps.db, retry.ticket, deps.now()) !== undefined) return false;
   const state = await deps.workbench.getTicketState(retry.ticket);
   if (hasWorkbenchHoldLabel(state.ticket.labels)) return false;
-  if (!stillWaiting(deps, retry, state)) {
+  if (!stillWaiting(deps, retry, state) || needsKevinFirst(state)) {
     settle(deps, retry, SKIPPED);
     return false;
   }

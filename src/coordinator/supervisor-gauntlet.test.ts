@@ -64,15 +64,16 @@ test('BULLPEN-616: a fix run Workbench did not take is queued at the next check,
   assert.equal(h.db.prepare('SELECT COUNT(*) AS n FROM pr_watches').get()?.['n'], 0);
 });
 
-test('BULLPEN-711: a fix run says why its ticket left review, unless the review asks Kevin something', async () => {
+test('BULLPEN-711: a fix run says why its ticket left review, and waits while the review asks Kevin something', async () => {
   const lifted = { withdrawn: `Gauntlet asked for changes on pull request ${PR_URL}, so Bullpen runs the ticket again to make them.` };
-  for (const [state, expected] of [[{ status: 'review', blocker: undefined }, lifted], [{ status: 'review', blocker: undefined, asksForReview: true }, undefined], [undefined, undefined]] as const) {
+  for (const [state, expected] of [[{ status: 'review', blocker: undefined }, [lifted]], [{ status: 'review', blocker: undefined, asksForReview: true }, []], [undefined, [undefined]]] as const) {
     const h = prHarness({ ticketComments: [findingsComment()] });
     await dispatchAndWait(h);
     if (state !== undefined) h.ticketStates.set(TICKET_ID, state);
     await h.sup.recheckPullRequests();
-    assert.equal(queued(h), 1);
-    assert.deepEqual(patches(h).at(-1)?.['off_kevin_list'], expected, JSON.stringify(state));
+    const ready = patches(h).filter((patch) => patch['status'] === 'ready');
+    assert.deepEqual(ready.map((patch) => patch['off_kevin_list']), expected, JSON.stringify(state));
+    assert.equal(h.db.prepare('SELECT COUNT(*) AS n FROM pr_watches').get()?.['n'], expected.length === 0 ? 1 : 0, 'the watch goes on until he answers');
   }
 });
 

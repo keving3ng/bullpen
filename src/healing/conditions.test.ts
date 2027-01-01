@@ -513,17 +513,17 @@ test('blockRepeatedTicket blocks with the cause and never touches a closed ticke
   assert.equal(updates.length, 2);
 });
 
-test('BULLPEN-711: capping a ticket that waited for results or a review says why, unless the review asks Kevin something', async () => {
+test('BULLPEN-711: capping a ticket that waited for results or a review says why, and a review that asks Kevin something is left alone', async () => {
   const lifted = { withdrawn: "Bullpen's self-check stopped retrying this ticket, so it no longer waits for a result." };
-  for (const [status, asksForReview, expected] of [['waiting_for_results', false, lifted], ['review', false, lifted], ['review', true, undefined], ['ready', false, undefined]] as const) {
+  for (const [status, asksForReview, expected] of [['waiting_for_results', false, [lifted]], ['review', false, [lifted]], ['review', true, []], ['ready', false, [undefined]]] as const) for (const labelsUnreadable of [false, true]) {
     const updates: Record<string, unknown>[] = [];
-    const ticket = { id: 'VIVI-5', projectId: 'vivi', title: '', description: '', acceptance: '', status, version: 4, labels: [], priority: 2, createdBy: '' };
+    const ticket = { ...(labelsUnreadable ? { labelsUnreadable } : {}), id: 'VIVI-5', projectId: 'vivi', title: '', description: '', acceptance: '', status, version: 4, labels: [], priority: 2, createdBy: '' };
     const workbench = {
       getTicketState: async () => ({ ticket, blocker: undefined, ...(asksForReview ? { asksForReview } : {}) }),
       updateTicket: async (_id: string, _version: number, patch: Record<string, unknown>) => { updates.push(patch); return ticket; },
     };
     await blockRepeatedTicket(workbench, 'VIVI-5', 'failed 3 times', 0, () => undefined);
-    assert.deepEqual(updates.map((patch) => patch['off_kevin_list']), [expected], `${status}, asks: ${asksForReview}`);
+    assert.deepEqual(updates.map((patch) => patch['off_kevin_list']), expected, `${status}, asks: ${asksForReview}, labels unreadable: ${labelsUnreadable}`);
   }
 });
 

@@ -837,6 +837,14 @@ test('BULLPEN-711: Kevin\'s answer goes with the write that takes the ticket off
   }
 });
 
+test('BULLPEN-711: a forwarded message is not Kevin\'s own words, so it takes nothing off his list', async () => {
+  const { db, calls, deps } = setup();
+  const answer = answerFromTap(db, storeAsk(db), 1, NOW);
+  assert.ok(answer !== undefined);
+  assert.equal(await applyTicketAnswer(deps, { kind: 'kevin_telegram', messageId: 34, text: 'container', forwarded: true }, answer), undefined);
+  assert.deepEqual(calls.updates, []);
+});
+
 test('BULLPEN-711: an answer on a ticket the agent was to resolve sends no off_kevin_list', async () => {
   const { db, calls, deps } = setup({ blocker: { cause: 'user_input', reason: BLOCKER_REASON, resolutionOwner: 'agent' } });
   const answer = answerFromTap(db, storeAsk(db), 0, NOW);

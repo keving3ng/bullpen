@@ -8,7 +8,7 @@ import type { TicketState, WorkbenchClient, WorkbenchQuestionClient, WorkbenchTi
 import type { EventKind } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
 import { errorMessage } from '../errors.js';
-import { endedWait, offKevinListField } from '../off-kevin-list.js';
+import { endedWait, needsKevinFirst, offKevinListField } from '../off-kevin-list.js';
 import { applyDecisionToWorkbench, FINAL_STATUS, outcomeEventFor, ticketHolds } from './finalize.js';
 import type { Decision } from './finalize.js';
 import { deliveryReceiptOf, isUntested } from './delivery-receipt.js';
@@ -246,6 +246,8 @@ export class PrDelivery {
       return false;
     }
     const redact = (text: string): string => this.host.redactor.redact(text);
+    const givesKevinSteps = merged.kind === 'blocked' && merged.userAction !== undefined;
+    if (!givesKevinSteps && needsKevinFirst(state) && waitsOnPull({ status: state.ticket.status, blocker: state.blocker }, row.pr_url)) return false;
     if (merged.kind === 'fix' && waitsOnPull({ status: state.ticket.status, blocker: state.blocker }, row.pr_url)) {
       return this.queueFix(row, state, merged.request);
     }

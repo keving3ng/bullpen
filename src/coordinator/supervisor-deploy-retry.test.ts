@@ -24,14 +24,14 @@ const onMainAt = (head: string): FakeOptions['gitResult'] => (args) => {
   return args.includes('log') ? { code: 128, stdout: '' } : undefined;
 };
 
-function deploySweep(h: Harness, ticket: { labels?: string[]; status?: string; action?: string; owner?: string; projectId?: string; fails?: 'refused' | 'lost response' } = {}): { patches: Record<string, unknown>[]; comments: string[]; run: (minutesLater: number) => Promise<string[]> } {
+function deploySweep(h: Harness, ticket: { labels?: string[]; status?: string; action?: string; owner?: string; userAction?: string; projectId?: string; fails?: 'refused' | 'lost response' } = {}): { patches: Record<string, unknown>[]; comments: string[]; run: (minutesLater: number) => Promise<string[]> } {
   const patches: Record<string, unknown>[] = [];
   const comments: string[] = [];
   const workbench: DeployRetryDeps['workbench'] = {
     getTicketState: async (id) => ({
       ticket: { id, projectId: ticket.projectId ?? 'pour', title: 'Add pour timer', description: 'Timer', acceptance: 'Counts', status: ticket.status ?? 'blocked', priority: 2, version: 4, createdBy: 'bullpen-leon', labels: ticket.labels ?? [] },
       blocker: { cause: 'external_system', reason: 'r', resolutionOwner: ticket.owner ?? 'agent', resolutionAction: ticket.action ?? DEPLOY_RETRY_ACTION },
-      rawBlocker: { resolution: { owner: ticket.owner ?? 'agent', action: ticket.action ?? DEPLOY_RETRY_ACTION } },
+      rawBlocker: { resolution: { owner: ticket.owner ?? 'agent', action: ticket.action ?? DEPLOY_RETRY_ACTION, user_action: ticket.userAction ?? '' } },
     }) as unknown as Awaited<ReturnType<DeployRetryDeps['workbench']['getTicketState']>>,
     updateTicket: async (_id, _version, patch) => {
       const fails = ticket.fails;
@@ -125,6 +125,7 @@ test('BULLPEN-321: a waiting deploy is not rerun on a held or labelled ticket, o
     ['moved on', { status: 'ready' }, false],
     ['blocked for another reason', { action: 'Leon reviews' }, false],
     ['protected project', { projectId: 'infra' }, false],
+    ['BULLPEN-711: waits for a step from Kevin', { owner: 'user', userAction: '1. Sign in' }, false],
   ];
   for (const [label, ticket, held] of cases) {
     const h = makeHarness({ fixture: 'stream-ok.jsonl', gitResult: onMainAt(UNDEPLOYED), result: DEPLOY_PENDING_RESULT });

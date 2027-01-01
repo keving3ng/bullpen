@@ -303,13 +303,13 @@ test('BULLPEN-711: a wait on Kevin handed back to triage because its task was ca
   assert.deepEqual(h.updates, [['BULLPEN-39', { status: 'needs_spec', blocker: null, off_kevin_list: { withdrawn: 'The ticket it waited on, BULLPEN-62, was cancelled.' } }]]);
 });
 
-test('BULLPEN-711: a finished dependency gives no reason when the wait also names a step for Kevin, and what is cleared stays the same', async () => {
+test('BULLPEN-711: a finished or cancelled dependency leaves a wait that also names a step for Kevin on his list', async () => {
   const steps: Array<Record<string, unknown>> = [{ user_action: 'Pick a plan' }, { options: ['A', 'B'] }, { kind: 'choice' }, { recommendation: 'A' }];
   for (const kevinStep of steps) {
-    for (const [status, next] of [['done', 'ready'], ['cancelled', 'needs_spec']] as const) {
+    for (const status of ['done', 'cancelled']) {
       const h = harness({ 'BULLPEN-62': { status }, 'BULLPEN-39': { status: 'blocked', blocker: waitsOn('BULLPEN-62', 'user'), kevinStep } });
-      await h.run();
-      assert.deepEqual(h.updates, [['BULLPEN-39', { status: next, blocker: null }]], `${Object.keys(kevinStep).join()} ${status}`);
+      assert.deepEqual(await h.run(), []);
+      assert.deepEqual([h.updates, h.comments], [[], []], `${Object.keys(kevinStep).join()} ${status}`);
     }
   }
 });
