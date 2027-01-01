@@ -197,7 +197,7 @@ export class ResourceGuard {
   }
 
   private tellObserver(commands: Command[], totalRss: number, releaseTestRss: number, limits: ResourceLimits): void {
-    const owned = commands.flatMap((command) => (command.owner === undefined ? [] : [{ key: keyOf(command.root), runId: command.owner.runId, rssBytes: command.rssBytes }]));
+    const owned = commands.flatMap((command) => (command.owner === undefined ? [] : [{ key: keyOf(command.root), runId: command.owner.runId, rssBytes: command.rssBytes, ageMs: command.root.ageMs }]));
     try {
       this.deps.observed?.({ capBytes: limits.memoryCapBytes, totalBytes: totalRss, releaseTestBytes: releaseTestRss, commands: owned });
       this.lastObserverError = undefined;

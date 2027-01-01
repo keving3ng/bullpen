@@ -15,12 +15,13 @@ import type { ProcEntry } from './resource-guard.js';
 
 const MIB = 1024 * 1024;
 const HOUR_MS = 3_600_000;
+const MINUTE_MS = 60_000;
 const SHORT_WAIT_MS = 20;
 
 interface Setup {
   gate: CommandGate;
   ask: (runId: string, command?: string, signal?: AbortSignal) => () => Promise<boolean>;
-  see: (totalMiB: number, commands: Array<[string, string, number]>, releaseMiB?: number) => void;
+  see: (totalMiB: number, commands: Array<[string, string, number, number?]>, releaseMiB?: number) => void;
   later: (ms: number) => void;
 }
 
@@ -43,7 +44,7 @@ function setup(maxWaitMs = HOUR_MS): Setup {
       releaseTestBytes: releaseMiB * MIB,
       capBytes: 3000 * MIB,
       totalBytes: totalMiB * MIB,
-      commands: commands.map(([runId, key, rssMiB]): CommandSample => ({ runId, key, rssBytes: rssMiB * MIB })),
+      commands: commands.map(([runId, key, rssMiB, ageMs = 0]): CommandSample => ({ runId, key, rssBytes: rssMiB * MIB, ageMs })),
     }),
     later: (ms) => { now += ms; },
   };
@@ -232,6 +233,32 @@ test('BULLPEN-690: a heavy command waits for release tests and unqueued commands
   }
 });
 
+test('BULLPEN-861: a heavy command does not wait for a long-lived command of another run, such as a dev server', async () => {
+  const s = setup();
+  learn(s);
+  const servers = (ageMs: number): Array<[string, string, number, number]> => [['a', 'a-server', 700, ageMs], ['b', 'b-server', 700, ageMs]];
+  s.see(2500, servers(9 * MINUTE_MS));
+  const first = s.ask('a');
+  const second = s.ask('b');
+  assert.equal(await first(), false, 'a young command may still end and leave room');
+  assert.equal(await second(), false);
+  s.see(2500, servers(11 * MINUTE_MS));
+  assert.equal(await first(), true, 'two runs that each keep a server open no longer wait on each other');
+  assert.equal(await second(), false, 'they still take turns');
+  s.see(3000, [...servers(12 * MINUTE_MS), ['a', 'a-test', 500]]);
+  assert.equal(await second(), false);
+  s.see(2500, servers(13 * MINUTE_MS));
+  assert.equal(await second(), true);
+
+  const mixed = setup();
+  learn(mixed);
+  mixed.see(2500, [['b', 'b-server', 700, 11 * MINUTE_MS], ['b', 'b-script', 400]]);
+  const waits = mixed.ask('a');
+  assert.equal(await waits(), false, 'the young command alone makes enough room');
+  mixed.see(2500, [['b', 'b-server', 700, 11 * MINUTE_MS], ['b', 'b-script', 200]]);
+  assert.equal(await waits(), true, 'the young command alone is too small, and the server does not count');
+});
+
 test('BULLPEN command gate: which commands take a slot', () => {
   const cases: Array<[string, boolean]> = [
     ['npm test', true], ['cd web && npm run ui:smoke >log 2>&1', true], ['npm ci --ignore-scripts', true], ['npx tsc -p .', true],
@@ -325,7 +352,7 @@ test('BULLPEN command gate: a failing event log neither keeps a finished slot no
   const never = new AbortController().signal;
   see([]);
   await gate.acquire('a', 'npm test', never);
-  see([{ runId: 'a', key: 'k', rssBytes: 800 * MIB }]);
+  see([{ runId: 'a', key: 'k', rssBytes: 800 * MIB, ageMs: 0 }]);
   let started = false;
   void gate.acquire('b', 'npm test', never).then(() => { started = true; });
   broken = true;

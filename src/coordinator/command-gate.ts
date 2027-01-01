@@ -6,6 +6,7 @@ export interface CommandSample {
   key: string;
   runId: string;
   rssBytes: number;
+  ageMs: number;
 }
 
 export interface MemorySample {
@@ -42,6 +43,7 @@ interface Waiter {
 const MIB = 1024 * 1024;
 const HEAVY_MIN_BYTES = 128 * MIB;
 const GRANT_START_MS = 30_000;
+const LONG_LIVED_MS = 10 * 60_000;
 const HISTORY_COMMANDS = 20;
 const PEAK_QUANTILE = 0.9;
 const MAX_OUTSTANDING_PER_RUN = 4;
@@ -142,8 +144,8 @@ export class CommandGate {
 
   private waitingMakesRoom(runId: string, sample: MemorySample, perCommand: number): boolean {
     const over = sample.totalBytes + perCommand - sample.capBytes;
-    const others = sample.commands.filter((command) => command.runId !== runId && command.rssBytes >= HEAVY_MIN_BYTES);
-    return over > 0 && over <= others.reduce((sum, command) => sum + command.rssBytes, sample.releaseTestBytes);
+    const ending = sample.commands.filter((command) => command.runId !== runId && command.rssBytes >= HEAVY_MIN_BYTES && command.ageMs < LONG_LIVED_MS);
+    return over > 0 && over <= ending.reduce((sum, command) => sum + command.rssBytes, sample.releaseTestBytes);
   }
 
   private stillToGrow(perCommand: number): number {
