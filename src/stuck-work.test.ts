@@ -50,17 +50,18 @@ test('BULLPEN-763: watches, put-off reviews, deploy retries and kept folders are
   assert.deepEqual(failures.map(({ source, error }) => [source, String(error)]), [['kept work folders', 'Error: no time could be read for /repos/pour--POUR-9: the folder has no time']], 'BULLPEN-791');
 });
 
-test('BULLPEN-791: notices, run reports, preflight results and usage rows unsent for over a day are counted, but not among what Kevin is shown', async () => {
+test('BULLPEN-791: notices, run reports, preflight results, usage rows and owner messages unsent for over a day are counted, but not among what Kevin is shown', async () => {
   const { db, deps } = setup();
   for (const hours of [30, 2]) {
     db.prepare("INSERT INTO notices (ts, kind, sent, held, text, pending_send) VALUES (?, 'brief', 0, 0, 'hi', '{}')").run(ago(hours));
     db.prepare("INSERT INTO run_reports (run_id, agent, ticket, turns, tool_calls, outcome, started_at_ms, seen_at_ms) VALUES (?, 'a', 'POUR-1', 0, 0, 'failed', 0, ?)").run(`run-${hours}`, Date.parse(ago(hours + 1)));
     db.prepare("INSERT INTO usage_rows (key, session_id, source, recorded_at) VALUES (?, 's', 'triage', ?)").run(`row-${hours}`, ago(hours + 2));
+    for (const part of ['one', 'two']) db.prepare("INSERT INTO owner_message_parts (ticket, agent, text, at) VALUES (?, 'leon', ?, ?)").run(`POUR-${hours}`, part, ago(hours + 4));
   }
   db.prepare("INSERT INTO usage_rows (key, session_id, source, recorded_at, posted_at) VALUES ('sent', 's', 'triage', ?, ?)").run(ago(50), ago(49));
   db.prepare("INSERT INTO retry_counts (key, tries, first_failed_at) VALUES ('preflight_results', 3, ?), ('usage_row:row-30', 3, ?)").run(ago(33), ago(33));
   const work = await readStuckWork(deps, NOW);
-  assert.deepEqual(work.notShown.map(({ kind, since }) => [kind, since]), [['unsent', ago(30)], ['unsent', ago(31)], ['unsent', ago(33)], ['unsent', ago(32)]]);
+  assert.deepEqual(work.notShown.map(({ kind, since }) => [kind, since]), [['unsent', ago(30)], ['unsent', ago(31)], ['unsent', ago(33)], ['unsent', ago(32)], ['unsent', ago(34)]]);
   assert.deepEqual([work.items, work.failures], [[], []]);
 });
 

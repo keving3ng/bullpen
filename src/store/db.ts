@@ -270,6 +270,15 @@ CREATE TABLE IF NOT EXISTS ticket_owner_messages (
   ticket TEXT PRIMARY KEY,
   at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS owner_message_parts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ticket TEXT NOT NULL,
+  agent TEXT NOT NULL,
+  message TEXT,
+  text TEXT NOT NULL,
+  at TEXT NOT NULL,
+  tried INTEGER NOT NULL DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS ticket_own_versions (
   ticket TEXT PRIMARY KEY,
   version INTEGER NOT NULL,

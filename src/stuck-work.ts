@@ -5,6 +5,7 @@ import { unsentReportTimes } from './coordinator/run-report.js';
 import { errorMessage } from './errors.js';
 import { unsentNoticeTimes } from './messaging/notifier.js';
 import { namedList } from './messaging/plain-words.js';
+import { unsentOwnerMessageTimes } from './owner-message.js';
 import { putOffSince } from './release/store.js';
 import { unsentPreflightTimes } from './triage/preflight-post.js';
 import { unsentUsageTimes } from './usage/usage-rows.js';
@@ -88,7 +89,7 @@ function keptFolders({ leftoverWorkDirs, folderTime }: StuckWorkDeps, _now: Date
 }
 
 function notSentYet({ db }: StuckWorkDeps): StuckItem[] {
-  const times = [unsentNoticeTimes, unsentReportTimes, unsentPreflightTimes, unsentUsageTimes].flatMap((read) => read(db));
+  const times = [unsentNoticeTimes, unsentReportTimes, unsentPreflightTimes, unsentUsageTimes, unsentOwnerMessageTimes].flatMap((read) => read(db));
   return times.map((since) => ({ kind: 'unsent', since }));
 }
 

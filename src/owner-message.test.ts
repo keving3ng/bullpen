@@ -3,32 +3,44 @@ import assert from 'node:assert/strict';
 import { createCaptureHandler } from './capture.js';
 import { COMMENT_FIELD_CHARS } from './clients/comment-parts.js';
 import type { OwnerMessageRecord, WorkbenchClient, WorkbenchComment, WorkbenchTaskDetail } from './clients/workbench.js';
-import { recordingOwnerMessage } from './owner-message.js';
+import { createOwnerMessageRecords, unsentOwnerMessageTimes } from './owner-message.js';
 import { openDatabase } from './store/db.js';
 import { Redactor } from './store/redact.js';
 import { createTelegram } from './telegram.js';
 import { hasCancelRequest } from './triage/cancel-request.js';
+import { createWorkbenchOutbox } from './workbench-outbox.js';
 
 const SENT = '2026-12-28T10:00:00.000Z';
 const TOKEN = `ghp_${'a'.repeat(36)}`;
 const ticket = { id: 'JEM-1', projectId: 'jem', title: '', description: '', acceptance: '', status: 'needs_spec', version: 1, labels: ['capture'], externalSource: true, priority: 2, createdBy: '' };
 
-function setup(failures = 0) {
-  const db = openDatabase(':memory:');
-  const comments: [string, unknown][] = [];
-  let left = failures;
-  const fake: Pick<WorkbenchClient, 'createTicket' | 'comment' | 'getTicket' | 'updateTicket'> = {
+type Answer = 'taken' | 'refused' | 'answer lost';
+
+function setup(answers: Answer[] = [], db = openDatabase(':memory:'), comments: [string, unknown][] = []) {
+  const clock = { at: Date.parse(SENT) };
+  const told: string[] = [];
+  const agents: string[] = [];
+  const now = (): Date => new Date(clock.at);
+  const fake: Pick<WorkbenchClient, 'createTicket' | 'comment' | 'getTicket' | 'updateTicket' | 'listComments'> = {
     createTicket: async () => ticket,
     getTicket: async () => ticket,
     updateTicket: async () => ticket,
     comment: async (_id, text, shape) => {
-      if (left-- > 0) throw new Error('down');
-      comments.push([text, shape?.type]);
+      const answer = answers.shift() ?? 'taken';
+      await new Promise((resolve) => { setImmediate(resolve); });
+      if (answer !== 'refused') comments.push([text, shape?.type]);
+      if (answer !== 'taken') throw new Error(answer);
     },
+    listComments: async () => comments.map(([body]) => ({ actor: 'leon', body })),
   };
-  const workbench = recordingOwnerMessage(fake as WorkbenchClient, db, new Redactor(), () => new Date(SENT));
+  const clientFor = (agent: string): WorkbenchClient => {
+    agents.push(agent);
+    return fake as WorkbenchClient;
+  };
+  const outbox = createWorkbenchOutbox({ db, now, tellLost: async (lost) => { told.push(lost); }, reportError: () => undefined });
+  const workbench = createOwnerMessageRecords({ db, redactor: new Redactor(), outbox, clientFor, now }).recording('leon');
   const file = (ownerMessage?: OwnerMessageRecord) => workbench.createTicket({ projectId: 'jem', title: 't', description: '', acceptance: '', labels: [], status: 'ready', idempotencyKey: 'k', ...(ownerMessage === undefined ? {} : { ownerMessage }) });
-  return { db, workbench, comments, file };
+  return { db, workbench, comments, file, outbox, clock, told, agents };
 }
 
 const said = (text?: string): OwnerMessageRecord => ({ messageId: 7, sentAt: SENT, form: 'typed', ...(text === undefined ? {} : { text }) });
@@ -52,13 +64,72 @@ test('BULLPEN-696: a ticket records the owner message word for word, or says why
   }
 });
 
-test('BULLPEN-696: a failed save still files the ticket and says so on it', async () => {
-  const t = setup(1);
-  assert.equal((await t.file(said('fix it'))).id, 'JEM-1');
-  assert.deepEqual(t.comments, [[`Owner message record: could not be saved on this ticket (${NAME}).`, undefined]]);
-  const silent = setup(2);
-  assert.equal((await silent.file(said('fix it'))).id, 'JEM-1');
-  assert.equal(silent.db.prepare("SELECT count(*) AS n FROM events WHERE kind = 'error'").get()?.['n'], 2);
+const LONG = 'some exact words '.repeat(80);
+
+test('BULLPEN-849: after a failed comment a later pass, also after a restart, adds only the missing parts', async () => {
+  const whole = setup();
+  await whole.file(said(LONG));
+  assert.equal(whole.comments.length, 3);
+  const cases: [string, Answer[], number][] = [
+    ['first part refused', ['refused'], 0],
+    ['second part refused', ['taken', 'refused'], 1],
+    ['second part taken but its answer lost', ['taken', 'answer lost'], 2],
+  ];
+  for (const [name, answers, postedAtFirst] of cases) {
+    for (const restarted of [false, true]) {
+      const t = setup([...answers]);
+      assert.equal((await t.file(said(LONG))).id, 'JEM-1', name);
+      assert.equal(t.comments.length, postedAtFirst, name);
+      assert.equal(t.db.prepare("SELECT count(*) AS n FROM events WHERE kind = 'error' AND ticket = 'JEM-1'").get()?.['n'], 1, name);
+      const later = restarted ? setup([], t.db, t.comments) : t;
+      await later.outbox.flush();
+      await later.outbox.flush();
+      assert.deepEqual(t.comments, whole.comments, `${name}, restarted: ${restarted}`);
+      assert.deepEqual([...new Set(later.agents)], ['leon'], name);
+      assert.deepEqual(unsentOwnerMessageTimes(t.db), [], `${name}: nothing waits once every part is on the ticket`);
+    }
+  }
+});
+
+test('BULLPEN-849: a restart while the first comment is on its way still leaves every part on the ticket once', async () => {
+  const whole = setup();
+  await whole.file(said(LONG));
+  const stopped = setup();
+  const before = stopped.comments;
+  const hanging = createOwnerMessageRecords({
+    db: stopped.db, redactor: new Redactor(), now: () => new Date(SENT), outbox: { add: () => undefined, flush: async () => undefined },
+    clientFor: () => ({ createTicket: async () => ticket, comment: () => new Promise<void>(() => undefined) }) as unknown as WorkbenchClient,
+  }).recording('leon');
+  void hanging.createTicket({ projectId: 'jem', title: 't', description: '', acceptance: '', labels: [], status: 'ready', idempotencyKey: 'k', ownerMessage: said(LONG) });
+  await new Promise((resolve) => { setImmediate(resolve); });
+  await setup([], stopped.db, before).outbox.flush();
+  assert.deepEqual(before, whole.comments);
+});
+
+test('BULLPEN-849: a pass that runs while a new ticket is being written posts nothing twice', async () => {
+  const t = setup();
+  const filing = t.file(said(LONG));
+  while (unsentOwnerMessageTimes(t.db).length === 0) await Promise.resolve();
+  await Promise.all([filing, t.outbox.flush()]);
+  assert.deepEqual(t.comments.map(([text]) => / part (\d) of 3\)?:/.exec(text)?.[1]), ['1', '2', '3']);
+});
+
+test('BULLPEN-696: words that cannot be saved for 7 days are said to be lost, on the ticket and to Kevin', async () => {
+  const cases: [OwnerMessageRecord | undefined, string, string[]][] = [
+    [said('fix it'), 'the exact words of the message behind JEM-1', [`Owner message record: could not be saved in full on this ticket (${NAME}).`]],
+    [undefined, 'the note that JEM-1 was not filed from a message', []],
+  ];
+  for (const [message, lost, notes] of cases) {
+    const t = setup(Array<Answer>(31).fill('refused'));
+    await t.file(message);
+    for (let pass = 0; pass < 29; pass += 1) await t.outbox.flush();
+    assert.deepEqual([t.told, t.comments], [[], []], lost);
+    t.clock.at += 7 * 24 * 60 * 60 * 1000;
+    await t.outbox.flush();
+    await t.outbox.flush();
+    await new Promise((resolve) => { setTimeout(resolve, 5); });
+    assert.deepEqual([t.told, t.comments.map(([text]) => text)], [[lost], notes]);
+  }
 });
 
 test('BULLPEN-696: a Telegram capture keeps the whole message and its send time', async () => {

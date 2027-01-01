@@ -8,7 +8,7 @@ import { createShadow } from './shadow/runner.js';
 import { isShadowOn, SHADOW_PRIORITY } from './shadow/settings.js';
 import { createVoiceHandler } from './voice.js';
 import { createCaptureHandler, isCaptureTap } from './capture.js';
-import { recordingOwnerMessage } from './owner-message.js';
+import { createOwnerMessageRecords } from './owner-message.js';
 import { createWorkbenchArtifactUploader } from './clients/workbench-artifacts.js';
 import { currentWaitRows, groupStaleWaits } from './stale-waits.js';
 import { readStuckWork } from './stuck-work.js';
@@ -454,9 +454,11 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     now: () => new Date(),
     onError: (message) => appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'warn', payload: { stage: 'preflight_post', message } }),
   });
+  const ownVersionsClientFor = (agent: string): WorkbenchClient =>
+    recordingOwnVersions(createWorkbenchClient({ baseUrl: config.workbenchUrl, agent, fetch: deps.fetch, token: workbenchToken, waitUrl: config.publicUrl, kevinTelegramId: String(config.telegramOwnerId), ...(approveToken === undefined ? {} : { approveToken }) }), db, () => new Date());
+  const ownerMessages = createOwnerMessageRecords({ db, redactor, outbox, clientFor: ownVersionsClientFor, now: () => new Date() });
   void outbox.flush();
-  const workbenchFor = (agent: string): ReturnType<typeof createWorkbenchClient> =>
-    recordingOwnerMessage(recordingOwnVersions(createWorkbenchClient({ baseUrl: config.workbenchUrl, agent, fetch: deps.fetch, token: workbenchToken, waitUrl: config.publicUrl, kevinTelegramId: String(config.telegramOwnerId), ...(approveToken === undefined ? {} : { approveToken }) }), db, () => new Date()), db, redactor, () => new Date());
+  const workbenchFor = (agent: string): WorkbenchClient => ownerMessages.recording(agent);
   const authCutover = createAuthCutoverSource({
     store: sqliteAuthCutoverStore(db),
     isAbsent: (error) => error instanceof WorkbenchError && error.status === HTTP_NOT_FOUND,

@@ -2065,6 +2065,11 @@ row, the end of a run and startup each start a round, and every round sends what
 held back goes out with the next usage row, without waiting for another run to end. When one endpoint does not answer,
 the round goes on with the other.
 
+The outbox also carries the "Owner message record" comments of a new ticket (`src/owner-message.ts`, BULLPEN-849). Their
+text is stored in `owner_message_parts` when Workbench has answered the create, and each part's row is deleted once it is
+on the ticket. A part that was tried before is looked up on the ticket first, so a lost answer does not post it twice.
+After 7 days the ticket gets one note that the words could not be saved in full.
+
 A post that keeps failing is given up after 7 days (BULLPEN-791): its row is marked refused, an `error` event with stage
 `workbench_outbox` names it, and Leon's log says what was lost. A run container gives up on output Bullpen has not taken
 for 12 hours: it stops the command and keeps the output in its spool file.
