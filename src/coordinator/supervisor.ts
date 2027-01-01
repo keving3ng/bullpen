@@ -2111,7 +2111,7 @@ export class Supervisor {
       const note = missingCheckNote(true, changedPaths);
       if (note === undefined) return decision;
       this.runEvent(run, 'health', { runId: run.runId, stage: 'check_missing', note });
-      return { kind: 'done', result: { ...decision.result, summary: `${decision.result.summary}\n\n${note}` } };
+      return { ...decision, result: { ...decision.result, summary: `${decision.result.summary}\n\n${note}` } };
     } catch (error) {
       this.runEvent(run, 'error', { runId: run.runId, stage: 'check_loop', message: errorMessage(error) });
       return decision;

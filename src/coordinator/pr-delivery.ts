@@ -23,6 +23,7 @@ import type { FixRequest } from './gauntlet.js';
 import type { PullRef, PullView } from '../clients/github-pulls.js';
 import type { Presentation } from './presentation.js';
 import type { RunFact } from './run-facts.js';
+import { withFailedTests } from './live-delivery.js';
 import { heldForUnfiledProposal } from './unfiled-proposal.js';
 
 const REVIEW_REFUSED_STATUS = 'review_refused';
@@ -147,7 +148,7 @@ export class PrDelivery {
     } catch (error) {
       run.record('error', { runId: run.runId, stage: 'pr_check', message: errorMessage(error) });
     }
-    if (step?.kind === 'merged') return { kind: 'finish', decision: await this.mergedAtHandOff(run, url, step.decision) };
+    if (step?.kind === 'merged') return { kind: 'finish', decision: withFailedTests(this.host.db, run.runId, await this.mergedAtHandOff(run, url, step.decision)) };
     if (step?.kind === 'failed') return { kind: 'finish', decision: step.decision };
     const failure = await this.blockOnOpenPull(run, url, decision.result.summary);
     if (failure !== undefined) {

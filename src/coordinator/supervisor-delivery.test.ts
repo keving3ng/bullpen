@@ -23,6 +23,8 @@ import { endRelease, insertRelease, markSubmitted } from '../release/store.js';
 import { TICKET_ID, QUEUE_DISPATCH, CLAIM_TOKEN, SECRETS, DONE_RESULT, makeTicket, SELF_DEPLOY_PROJECT_DEPLOY, makeHarness, dispatchAndWait, writes, COORD_USER, waitFor, SELF_CREDENTIAL_ID, OLD_RUN_TICKET, selfDeployView, succeededView, insertSelfDeployRun, selfHarness, blockerOf, PROTECTED_RUN, rawDiff, DOCS_BASE, DOCS_HEAD, finalTicketWrite, PR_URL, PR_DONE_RESULT, pullView, prHarness, patches } from './supervisor-harness.test.js';
 import type { FakeOptions, Harness } from './supervisor-harness.test.js';
 import { SECOND_AGENT_ACTION, SECOND_CHECK_ACTION } from '../second-agent.js';
+import { asHeldBy } from './finalize.js';
+import { CoordinatorResult } from './result.js';
 
 const EDITED = { textEditedBy: 'human', textEditedByAuthenticated: true };
 
@@ -546,6 +548,17 @@ test('BULLPEN-844: a finished security ticket is parked for a second agent, neve
   assert.equal(h.events().filter((event) => event.kind === 'error' || event.kind === 'done').length, 0);
   assert.equal(h.events().find((event) => event.kind === 'blocked')?.payload['waitsOnCode'], true, 'no news for Leon');
   assert.deepEqual(runReports.map((report) => report.outcome), ['succeeded']);
+});
+
+test('BULLPEN-844: a security ticket whose run ended done after a failed test run keeps that warning while it waits, also after a restart', async () => {
+  const harness: FakeOptions = { fixture: 'stream-suite-failed.jsonl', result: DONE_RESULT, onGit: async () => { harness.ticketLabels = ['security']; } };
+  const h = makeHarness(harness);
+  await dispatchAndWait(h);
+  const patch = finalTicketWrite(h)?.args[2] as { blocker: { reason: string } };
+  assert.match(patch.blocker.reason, /last test run of this work failed/);
+  const parked = { ticket: { ...makeTicket(), status: 'blocked' }, blocker: { cause: 'verification', reason: patch.blocker.reason, resolutionOwner: 'agent', resolutionAction: SECOND_AGENT_ACTION } };
+  const resumed = asHeldBy(parked, { kind: 'done', result: CoordinatorResult.parse(DONE_RESULT), testsFailed: true });
+  assert.match(resumed.kind === 'blocked' ? resumed.reason : '', /last test run of this work failed/);
 });
 
 test('docs project: a run that changed only documentation on main is done; refs come from the repo URL, the diff is by sha', async () => {

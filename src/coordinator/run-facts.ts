@@ -58,3 +58,15 @@ export function readRunFact<Name extends RunFactName>(db: DatabaseSync, runId: s
   if (!parsed.success) return { known: false, saved: true, why: `the saved ${name} cannot be read` };
   return { known: true, value: parsed.data as RunFactValue<Name> };
 }
+
+export function testsFailedInRun(db: DatabaseSync, runId: string): boolean {
+  const failed = readRunFact(db, runId, 'testsFailed');
+  return failed.known && failed.value;
+}
+
+export function testsFailedInLastRun(db: DatabaseSync, ticketId: string): boolean {
+  const last = db.prepare(
+    "SELECT runs.id AS id FROM runs JOIN run_facts ON run_facts.run_id = runs.id AND run_facts.name = 'testsFailed' WHERE runs.ticket = ? ORDER BY runs.started_at DESC, runs.rowid DESC LIMIT 1",
+  ).get(ticketId);
+  return last !== undefined && testsFailedInRun(db, String(last['id']));
+}

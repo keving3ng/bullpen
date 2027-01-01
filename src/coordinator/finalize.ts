@@ -35,7 +35,7 @@ export type Termination =
   | { kind: 'healing_blocked'; reason: string };
 
 export type Decision =
-  | { kind: 'done'; result: CoordinatorResult }
+  | { kind: 'done'; result: CoordinatorResult; testsFailed?: true }
   | { kind: 'blocked'; reason: string; cause?: BlockerCause; releaseCommit?: string; releaseProof?: string; mergedCommit?: string; releaseWait?: string; testsFailed?: true; pushConfirmed?: true; alreadyLive?: true; fromCoordinator?: true; retro?: Retro; userAction?: string; configChange?: ConfigChangeWait; waitsOn?: readonly string[]; deployPending?: DeployPending; deployRetry?: DeployPending; resultsWait?: ResultsWait; handoff?: HandoffNote & { reason: string }; handedOff?: true; secondAgent?: { result?: CoordinatorResult }; secondCheck?: true }
   | { kind: 'limit_hit'; resetsAt: number | undefined }
   | { kind: 'setup_failed'; message: string; outage?: OutageService }
@@ -285,9 +285,9 @@ function doneResultParts(text: string): unknown[] {
   return [text.slice(0, at), parsedJson(evidence) ?? evidence];
 }
 
-function awaitingSecondAgent({ result }: DoneDecision): BlockedDecision {
+function awaitingSecondAgent({ result, testsFailed }: DoneDecision): BlockedDecision {
   const retro = result.retro === undefined ? {} : { retro: result.retro };
-  return { kind: 'blocked', cause: 'verification', reason: secondAgentReason(result.evidence.commit), secondAgent: { result }, ...retro };
+  return { kind: 'blocked', cause: 'verification', reason: secondAgentReason(result.evidence.commit, testsFailed === true), secondAgent: { result }, ...retro };
 }
 
 function isParkedForSecondAgent(state: TicketState): boolean {

@@ -62,6 +62,7 @@ import type { TurnOrigin } from '../leon/turn-context.js';
 import { createShippedCloseHandler } from './close-on-answer.js';
 import { KEVIN_DECISIONS_ENV } from '../selfdeploy/reviewer.js';
 import { SECOND_AGENT_ACTION, SECOND_CHECK_ACTION } from '../second-agent.js';
+import { saveRunFact } from '../coordinator/run-facts.js';
 import { createTracer, spansOf } from '../trace/spans.js';
 
 const START = new Date('2026-12-12T15:00:00Z');
@@ -1032,6 +1033,14 @@ test('BULLPEN-844: a shipped security ticket waits for a second agent, not for L
   assert.deepEqual(h.updates.map((update) => update.id), ['BULLPEN-94']);
   assert.deepEqual((h.updates[0]?.patch['blocker'] as { resolution: unknown }).resolution, { owner: 'agent', action: SECOND_AGENT_ACTION });
   assert.equal(h.sent.length, 0);
+});
+
+test('BULLPEN-844: a security ticket shipped after its last test run failed keeps that warning while it waits for a second agent', async () => {
+  const h = setup({ tickets: { ...ALL_WAITING, 'BULLPEN-94': { ...WAITING, labels: ['security'] } } });
+  h.db.prepare("INSERT INTO runs (id, project, ticket, directive, status, started_at) VALUES ('merged', 'bullpen', 'BULLPEN-94', 0, 'blocked', ?)").run(START.toISOString());
+  saveRunFact(h.db, new Redactor(), 'merged', 'testsFailed', true);
+  await h.beats(3);
+  assert.match((h.updates[0]?.patch['blocker'] as { reason: string }).reason, /last test run of this work failed/);
 });
 
 const PARKED: FakeTicket = { status: 'blocked', blocker: { cause: 'release', reason: 'already live', resolutionOwner: 'agent', resolutionAction: SECOND_CHECK_ACTION } };

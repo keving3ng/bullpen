@@ -15,9 +15,12 @@ export function isSecurityTicket(ticket: Pick<WorkbenchTicket, 'labels' | 'label
   return ticket.labels.some(isSecurityLabel);
 }
 
-export function secondAgentReason(commit: string | undefined): string {
+const FAILED_TESTS_WARNING = 'The last test run of this work failed. Check it before closing the ticket.';
+
+export function secondAgentReason(commit: string | undefined, hasFailedTests: boolean): string {
   const named = commit === undefined ? '' : ` at commit ${commit}`;
-  return `Finished${named}. It is a security ticket, or its labels could not be read, so it waits for a second agent on the Mac to confirm it and close it. Nothing is needed from Kevin.`;
+  const reason = `Finished${named}. It is a security ticket, or its labels could not be read, so it waits for a second agent on the Mac to confirm it and close it. Nothing is needed from Kevin.`;
+  return hasFailedTests ? `${reason} ${FAILED_TESTS_WARNING}` : reason;
 }
 
 export function secondAgentBlocker(reason: string, now: Date): Record<string, unknown> {
