@@ -1,6 +1,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk';
 import { createWorkbenchClient } from '../clients/workbench.js';
+import { SEED_REPO_NAME } from '../coordinator/guarded-push.js';
+import { createGitRunner } from '../coordinator/git.js';
+import type { QueryFn } from '../leon/agent.js';
 import { openDatabase } from '../store/db.js';
 import { appendEvent } from '../store/events.js';
 import { Redactor } from '../store/redact.js';
@@ -8,6 +16,7 @@ import { confirmTickets } from './confirm.js';
 import type { ConfirmDeps, Judgement } from './confirm.js';
 import type { ReleaseRow } from './store.js';
 import { waitsOnRelease } from './close.js';
+import { createCloseJudge } from './judge.js';
 import type { Verdict } from './judge.js';
 
 const TASK = {
@@ -88,4 +97,33 @@ test('BULLPEN-729: a main that cannot be read leaves every eligible ticket not r
   const run = setup(waitingTickets(2), async () => DELIVERED);
   run.deps.mainBundle = async () => { throw new Error('git fetch failed'); };
   assert.deepEqual(await run.judgement(), { confirmed: {}, notReached: ['BULLPEN-1', 'BULLPEN-2'], shortfalls: {} });
+});
+
+function seedNaming(ticket: string): { dir: string; head: string } {
+  const dir = mkdtempSync(join(tmpdir(), 'confirm-'));
+  const repo = join(dir, SEED_REPO_NAME);
+  execFileSync('git', ['init', '--quiet', '-b', 'main', repo]);
+  const git = (...args: string[]): string => execFileSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { encoding: 'utf8' }).trim();
+  git('commit', '--quiet', '--allow-empty', '-m', 'start');
+  writeFileSync(join(repo, 'total.txt'), 'total row\n');
+  git('add', '-A');
+  git('commit', '--quiet', '-m', `${ticket}: total row`);
+  return { dir, head: git('rev-parse', 'HEAD') };
+}
+
+test('BULLPEN-738: a judge model that is down or out of allowance leaves the ticket not reached', async () => {
+  const { dir, head } = seedNaming('BULLPEN-1');
+  const failures: Array<[string, () => SDKMessage]> = [
+    ['down', () => { throw new Error('529 overloaded'); }],
+    ['out of allowance', () => ({ type: 'result', subtype: 'success', is_error: true, result: 'weekly limit reached' }) as unknown as SDKMessage],
+  ];
+  for (const [name, answer] of failures) {
+    let asked = 0;
+    const query: QueryFn = () => (async function* () { asked += 1; yield answer(); })();
+    const run = setup(waitingTickets(1), undefined);
+    run.deps.judge = createCloseJudge({ db: run.db, redactor: new Redactor(), git: createGitRunner(), query });
+    run.deps.mainBundle = async () => ({ dir, bundlePath: join(dir, 'main.bundle'), commit: head });
+    const { confirmed, notReached, shortfalls } = await confirmTickets(run.deps, { head, commits: [], closable: ['BULLPEN-1'] } as unknown as ReleaseRow);
+    assert.deepEqual([asked, confirmed, notReached, shortfalls['BULLPEN-1']?.why], [1, {}, ['BULLPEN-1'], 'the second agent could not be reached'], name);
+  }
 });
