@@ -30,7 +30,7 @@ export function revertedTickets(subjectsOldestFirst: readonly string[]): string[
   return [...last].filter(([, reverted]) => reverted).map(([id]) => id);
 }
 
-export const KEG_VERDICT_STATES: readonly string[] = ['rejected', 'rolled_back', 'superseded'];
+export const KEG_VERDICT_STATES: readonly string[] = ['rejected', 'rolled_back'];
 
 export function decidedByKeg(rows: readonly KegSelfDeployRow[], head: string): KegSelfDeployRow | undefined {
   return rows.find((row) => row.commitSha === head && (KEG_VERDICT_STATES.includes(row.state) || row.state === 'succeeded'));

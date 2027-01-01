@@ -809,10 +809,11 @@ When they differ (or Keg records none) it:
    age), the pacer and
    failover (BULLPEN-159) give no Claude credential for an autonomous start (subscription, else API credit; never
    OpenRouter), or a release of this main commit already ended for good. Only a verdict on the change is final: the
-   tests failed or the reviewer blocked it (`npm run self-deploy` exit 5), or Keg rejected, rolled back or superseded
+   tests failed or the reviewer blocked it (`npm run self-deploy` exit 5), or Keg rejected or rolled back
    it. Such a commit is never retried: the next release waits for main to move. Everything else is passing trouble
    and backs off an hour with no notice: fetching main, Workbench reads, the clone, `npm ci`, minting, Keg unreachable
-   or busy, a reviewer outage (exit 1), or Keg ending it `failed`. A commit that defers 3 times for a reason other than Keg being rate limited or busy with another self-deploy is
+   or busy, a reviewer outage (exit 1), or Keg ending it `failed` or `superseded` (a superseded commit that is not
+   live is submitted again, BULLPEN-751). A commit that defers 3 times for a reason other than Keg being rate limited or busy with another self-deploy is
    recorded final with one notice naming the last error. The tries of a candidate (below) count against main's commit, however many times it is rebuilt (BULLPEN-347). Keg's freeze cannot be read, so a freeze refusal waits 6 h and
    counts toward those 3. Each attempt's release id is served to self-deploy as `self-deploy-attempt`
    (never from env) and added to Keg's idempotency
@@ -827,7 +828,7 @@ When they differ (or Keg records none) it:
    ships and Leon gets one `job_report` per main commit. Otherwise the anchor is the oldest untrusted ticket when the
    release carries one, so Keg records the release as protected (this does not by itself hold it), else
    the oldest trusted ticket. When Keg's list (its newest 50) already has a self-deploy of this commit that Kevin
-   rejected or Keg rolled back, superseded or shipped, under any ticket, it is never resubmitted: the head is recorded as failed and Kevin hears once.
+   rejected or Keg rolled back or shipped, under any ticket, it is never resubmitted: the head is recorded as failed and Kevin hears once.
    Two lists that were cut hold a release (BULLPEN-775): Keg's 50 when none is in flight and they do not reach back 6 hours
    (gate `keg_unread`, error `release_keg_list_cut`), and main's newest 50 commits when Keg's live commit is not on main
    and more exist (error `release_range_unread`);
