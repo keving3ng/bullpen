@@ -3,13 +3,11 @@ import { z } from 'zod';
 import type { WorkbenchClient } from '../clients/workbench.js';
 import { errorMessage } from '../errors.js';
 import { RELEASE_STOP_OUTCOME } from '../run-outcomes.js';
-import { findAgentExitJson, findLastAgentRunOfRun } from '../store/agent-runs.js';
 import type { Redactor } from '../store/redact.js';
-import { parsedJson, readRunState } from '../store/run-state.js';
+import { readRunState } from '../store/run-state.js';
 import { renewStoredClaim } from './claim-lease.js';
 import { applyDecisionToWorkbench, asHeldBy, FINAL_STATUS, outcomeEventFor, ticketHolds } from './finalize.js';
 import type { Decision, FinalizeTarget, Termination } from './finalize.js';
-import { agentRecordSchema } from './reporter/contract.js';
 import { readRunFact, saveRunFact } from './run-facts.js';
 import type { RunFactName } from './run-facts.js';
 
@@ -61,17 +59,9 @@ function savedDecision(db: DatabaseSync, runId: string, name: RunFactName): Deci
   return fact.known ? fact.value as Decision : undefined;
 }
 
-function mayHoldCommits(db: DatabaseSync, runId: string): boolean {
-  const agentRun = findLastAgentRunOfRun(db, runId);
-  if (agentRun?.exited !== true) return false;
-  const exit = agentRecordSchema.safeParse(parsedJson(findAgentExitJson(db, agentRun.id)));
-  if (!exit.success || exit.data.kind !== 'exit') return true;
-  return exit.data.files?.bundle !== undefined || exit.data.files?.unsavedCommits !== undefined;
-}
-
 function savedBlockingEnding(db: DatabaseSync, runId: string): SavedFinish | undefined {
   const { termination } = readRunState(db, runId);
-  if (termination === undefined || RELEASED_ENDING.safeParse(termination).success || mayHoldCommits(db, runId)) return undefined;
+  if (termination === undefined || RELEASED_ENDING.safeParse(termination).success) return undefined;
   const ending = BLOCKING_ENDING.safeParse(termination);
   const decision: Decision = ending.success ? ending.data as Termination : { kind: 'blocked', reason: UNREADABLE_ENDING_REASON };
   return { decision, continues: false, written: undefined, owesPushCheck: true };

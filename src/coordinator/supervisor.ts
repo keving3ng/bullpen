@@ -475,6 +475,11 @@ function withBothReasons(held: Decision, checked: Decision): Decision {
   return { ...held, reason: `${held.reason} ${checked.reason}` };
 }
 
+function endingWithUnsavedCommits(ending: Decision | undefined, held: Decision | undefined): Decision | undefined {
+  if (held?.kind !== 'blocked' || (ending?.kind !== 'stopped' && ending?.kind !== 'healing_blocked')) return held;
+  return { ...ending, reason: `${ending.reason}. ${held.reason}` };
+}
+
 interface DocsCheck {
   runId: string;
   project: ProjectConfig;
@@ -3525,17 +3530,18 @@ export class Supervisor {
   }
 
   private async reconcileEndedRow(row: RunningRow): Promise<void> {
-    if (savedFinish(this.deps.db, row.id) !== undefined) return this.reconcileRow(row);
+    const saved = savedFinish(this.deps.db, row.id);
+    if (saved?.owesPushCheck === false) return this.reconcileRow(row);
     const slotUid = slotUidOfRun(this.deps.db, row.id);
     const { git, user } = this.runnersFor('coord', slotUid);
     const { worktreeDir, repoDir } = runPaths(this.deps.config.dataDir, row.project, row.ticket, row.id, 'coord', slotUid !== undefined);
     const checkout: CommitCheckout | undefined = row.bullpen_pushes === 1 ? undefined : { git, user, worktreeDir, withRepoLock: (operation) => this.withRepoLock(repoDir, operation) };
     const held = await applySavedCommits(this.deps.db, row.id, checkout);
     if (held?.kind === 'blocked') this.event('error', { project: row.project, ticket: row.ticket, payload: { runId: row.id, stage: 'container_files', message: held.reason } });
-    return this.reconcileRow(row, held);
+    return this.reconcileRow(row, held, saved?.decision);
   }
 
-  private async reconcileRow(row: RunningRow, held?: Decision): Promise<void> {
+  private async reconcileRow(row: RunningRow, held?: Decision, ending?: Decision): Promise<void> {
     const runId = row.id;
     this.endLostCalls(row);
     const context = { project: row.project, ticket: row.ticket };
@@ -3547,7 +3553,7 @@ export class Supervisor {
     const slotUid = slotUidOfRun(this.deps.db, runId);
     if (slotUid === undefined) this.endRow(runId, 'interrupted', 'interrupted');
     this.deps.liveCheck?.discard(runId);
-    if (row.claim_token !== null) await this.giveUpClaim(row, row.claim_token, held);
+    if (row.claim_token !== null) await this.giveUpClaim(row, row.claim_token, endingWithUnsavedCommits(ending, held));
     const runContext = { ...context, runId };
     this.workspace.unlinkIfPresent(kegTokenFileFor(this.deps.config.dataDir, runId), runContext);
     await this.killSlot(row.project, slotUid);

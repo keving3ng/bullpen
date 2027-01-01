@@ -539,14 +539,27 @@ test('BULLPEN-670: a saved ending that cannot be read blocks the ticket instead 
   }
 });
 
-test('BULLPEN-670: a container run stopped before the restart stays blocked when it left no commits, and never loses commits it left', async (t) => {
-  for (const leavesCommits of [false, true]) {
+test('BULLPEN-670: a container run stopped or blocked before the restart stays blocked, and the commits it left are kept', async (t) => {
+  const stop = { kind: 'stopped', reason: 'Kevin said so' };
+  const selfCheck = { kind: 'healing_blocked', reason: 'no progress' };
+  const refused = { unsavedCommits: 'the new commits hold a secret' };
+  const cases: Array<[object, 'nothing' | 'commits' | 'refused commits', RegExp]> = [
+    [stop, 'nothing', /Run stopped: Kevin said so/],
+    [stop, 'commits', /Run stopped: Kevin said so/],
+    [stop, 'refused commits', /Run stopped: Kevin said so\..*hold a secret/],
+    [selfCheck, 'nothing', /no progress/],
+    [selfCheck, 'commits', /no progress/],
+    [selfCheck, 'refused commits', /no progress\..*hold a secret/],
+  ];
+  for (const [ending, leaves, reason] of cases) {
+    const name = `${JSON.stringify(ending)} leaving ${leaves}`;
     const { h, bundle, commit, git, exit } = await restartedWork(t);
-    saveStop(h, JSON.stringify({ kind: 'stopped', reason: 'Kevin said so' }));
-    exit(leavesCommits ? { bundle } : {});
+    saveStop(h, JSON.stringify(ending));
+    exit({ nothing: {}, commits: { bundle }, 'refused commits': refused }[leaves]);
     await h.sup.reconcileOnStartup();
-    if (leavesCommits) assert.equal(await git(['rev-parse', 'bullpen-saved/POUR-3-old-run']), commit);
-    else assert.match(blockerWrites(h), /Run stopped: Kevin said so/);
+    assert.deepEqual([writes(h.wbCalls).map((call) => call.method), h.ticketStates.get('POUR-3')?.status], [['updateTicket'], 'blocked'], name);
+    assert.match(blockerWrites(h), reason, name);
+    if (leaves === 'commits') assert.equal(await git(['rev-parse', 'bullpen-saved/POUR-3-old-run']), commit, name);
   }
 });
 
