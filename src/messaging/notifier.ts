@@ -2,6 +2,8 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { TurnOrigin } from '../leon/turn-context.js';
 import { bandAt, localParts } from '../scheduler/schedule.js';
 import { appendEvent } from '../store/events.js';
+import { recordCheckFiling } from '../check-filing.js';
+import type { CreateTicketInput, WorkbenchTicket } from '../clients/workbench.js';
 import type { Redactor } from '../store/redact.js';
 import { plainMessage, plainRefs } from './plain-refs.js';
 import { isSendFailure } from './send-failure.js';
@@ -11,7 +13,7 @@ import type { RetryStore } from '../retry-limit.js';
 import { withdrawQuestion, enqueue, handleQueueTap, isDecisionKind, isLogKind, logEntry, markShown, mustQueue, pausedWalkButtons, postDailyUpdate, postSummaryIfDue, refreshSummary, settleOpen, walkButtonsOn, walkOnFrom } from './decision-queue.js';
 import type { NewsWindow, QueueHost, QueueItemInput } from './decision-queue.js';
 import { isEmergency } from './emergencies.js';
-import { ownerTicketFor } from './log-owner.js';
+import { GAVE_UP_REF, ownerTicketFor } from './log-owner.js';
 import type { LogOwnerDeps } from './log-owner.js';
 import { asksKevin } from './message-catalog.js';
 import type { MessageId } from './message-catalog.js';
@@ -37,6 +39,7 @@ export interface TicketHeading {
 }
 
 export interface Notice {
+  fromModel?: true;
   kind: NoticeKind;
   text: string;
   tickets?: readonly TicketHeading[];
@@ -122,7 +125,6 @@ const NOTICE_GIVE_UP_AFTER_MS = 24 * 60 * 60 * 1000;
 const MAX_STUCK_TRIED_PER_PASS = 3;
 const MIN_TRIES_BEFORE_TIME_LIMIT = 30;
 const MUST_ARRIVE_KINDS: readonly NoticeKind[] = ['approval_request', 'question'];
-const GAVE_UP_REF = 'notice_queue:gave_up';
 const GAVE_UP_HEADLINE = 'Telegram kept refusing a message, so I stopped sending it';
 
 interface PendingSend {
@@ -336,7 +338,8 @@ async function updateInPlace(deps: NotifierDeps, oldRef: string, notice: Notice,
 
 async function withLogOwner(deps: NotifierDeps, notice: Notice, topic: string | undefined, item: QueueItemInput): Promise<QueueItemInput> {
   if (notice.kind !== 'exception' || item.tickets.length > 0 || deps.logOwner === undefined || notice.ref === undefined) return item;
-  const problem = { ref: notice.ref, topic: topic === GENERAL_TOPIC ? undefined : topic, text: item.text, at: deps.now().toISOString() };
+  const onFiled = notice.fromModel === true ? {} : { onFiled: (input: CreateTicketInput, filed: WorkbenchTicket) => { recordCheckFiling(deps.db, deps.redactor, input, filed); } };
+  const problem = { ref: notice.ref, topic: topic === GENERAL_TOPIC ? undefined : topic, text: item.text, at: deps.now().toISOString(), ...onFiled };
   try {
     const ticket = await ownerTicketFor(deps.logOwner, deps.db, problem, (message) => {
       appendEvent(deps.db, deps.redactor, { actor: NOTIFIER_ACTOR, kind: 'warn', payload: { stage: 'log_owner_ticket', ref: problem.ref, message } });
@@ -504,7 +507,7 @@ function queueGaveUpMessage(deps: NotifierDeps, lost: string): void {
 async function tellGaveUp(deps: NotifierDeps, lost: string): Promise<void> {
   queueGaveUpMessage(deps, lost);
   const text = `${GAVE_UP_HEADLINE}: ${lost}`;
-  const notice: Notice = { kind: 'exception', ref: GAVE_UP_REF, text };
+  const notice: Notice = { kind: 'exception', ref: GAVE_UP_REF, text, fromModel: true };
   if (deps.decisionQueue !== true) return;
   const item: QueueItemInput = { kind: 'exception', ref: GAVE_UP_REF, text: `${GAVE_UP_HEADLINE}.`, send: { layout: true }, tickets: [], decisionKey: undefined, standalone: false };
   const owned = await withLogOwner(deps, notice, undefined, item);

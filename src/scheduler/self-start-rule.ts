@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { ASK_FIRST_LABELS, WORKBENCH_HOLD_LABELS } from '../ask-first-labels.js';
+import { isCheckFiled } from '../check-filing.js';
 import type { WorkbenchTicket } from '../clients/workbench.js';
 import { DESTRUCTIVE_SQL } from '../selfdeploy/risk.js';
 import { hasUnansweredTicketStart } from '../store/ticket-starts.js';
@@ -102,6 +103,10 @@ export function isReviewerFiled(db: DatabaseSync, ticket: WorkbenchTicket): bool
   return filings.length > 0 && (filedDigest === undefined || filedDigest === checkDigest(ticket));
 }
 
+export function isBullpenFiled(db: DatabaseSync, ticket: WorkbenchTicket): boolean {
+  return isReviewerFiled(db, ticket) || (selfStartProjectOf(ticket) !== undefined && isCheckFiled(db, ticket));
+}
+
 export interface RecordedCheck {
   verdict: CheckVerdict;
   topic: string | undefined;
@@ -133,14 +138,14 @@ export function checkFailedRecently(db: DatabaseSync, ticket: CheckedText & Pick
 type FixedRule = readonly [name: string, holds: () => boolean];
 
 export function fixedRuleHolding(db: DatabaseSync, ticket: WorkbenchTicket): string | undefined {
-  const reviewerFiled = (): boolean => isReviewerFiled(db, ticket);
+  const bullpenFiled = (): boolean => isBullpenFiled(db, ticket);
   const rules: readonly FixedRule[] = [
     ['only Bullpen and Workbench tickets start by rule', () => selfStartProjectOf(ticket) === undefined],
     ['the ticket came from outside', () => ticket.externalSource === true],
     ['a label keeps it for Kevin, or its labels cannot be read', () => hasHumanHold(ticket)],
-    ['the creator is not trusted', () => !hasTrustedCreator(ticket) && !reviewerFiled()],
+    ['the creator is not trusted', () => !hasTrustedCreator(ticket) && !bullpenFiled()],
     ['Kevin denied a start before', () => hasRecordedDenial(db, ticket.id)],
-    ['the last text editor is not trusted', () => !hasTrustedEditor(ticket) && !reviewerFiled()],
+    ['the last text editor is not trusted', () => !hasTrustedEditor(ticket) && !bullpenFiled()],
     ['a label asks Kevin first', () => hasAskLabel(ticket.labels)],
     ['the text has unreadable characters or is too long', () => !isReadable(ticketText(ticket))],
     ['the text names a destructive command', () => namesDestructiveCommand(ticketText(ticket))],

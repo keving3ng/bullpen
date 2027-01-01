@@ -17,7 +17,7 @@ export function createLeonNotify(turn: Pick<TurnContext, 'current' | 'isCallerTu
     notify: (notice) => {
       const current = turn.current();
       if (current.kind === 'kevin_telegram' && turn.isCallerTurnRunning()) latest = latest?.messageId === current.messageId ? { messageId: current.messageId, count: latest.count + 1 } : { messageId: current.messageId, count: 1 };
-      return send(notice);
+      return send({ ...notice, fromModel: true });
     },
     noticesIn: (messageId) => (latest?.messageId === messageId ? latest.count : 0),
   };

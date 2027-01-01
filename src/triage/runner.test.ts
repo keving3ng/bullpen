@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { recordCheckFiling } from '../check-filing.js';
 import type { DatabaseSync } from 'node:sqlite';
 import { WorkbenchError } from '../clients/workbench.js';
 import type { WorkbenchComment, WorkbenchProject, WorkbenchTaskDetail, WorkbenchTicket, RecordedDecision } from '../clients/workbench.js';
@@ -303,6 +304,16 @@ test('a no-bullpen ticket triage already asked about is judged again, so an answ
   appendEvent(h.db, h.deps.redactor, { actor: 'triage', kind: 'triage', ticket: 'POUR-1', payload: {} });
   await runTriage(h.deps);
   assert.equal(events(h.db, 'triage').length, 2);
+});
+
+test('BULLPEN-867: a check ticket Bullpen recorded filing is not asked about as an outside one; the same creator without the record still is', async () => {
+  const filed = { createdBy: 'bullpen-check-loop', textEditedBy: 'bullpen-check-loop', textEditedByAuthenticated: true, createdByAuthenticated: true };
+  const recorded = task('POUR-1', 1, filed);
+  const h = harness({ projects: { pour: [recorded, task('POUR-2', 2, filed)] } });
+  const { title, description, acceptance, labels } = recorded;
+  recordCheckFiling(h.db, h.deps.redactor, { projectId: 'pour', title, description, acceptance, labels, status: 'needs_spec', idempotencyKey: 'key' }, recorded);
+  await runTriage(h.deps);
+  assert.deepEqual(h.updates.map((update) => [update.id, update.patch['status']]), [['POUR-1', 'ready'], ['POUR-2', 'blocked']]);
 });
 
 test('provenance: creator human with no source goes to ready', async () => {

@@ -3,6 +3,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { isCheckFiled } from '../check-filing.js';
+import { createLeonNotify } from '../leon/turn-notices.js';
+import { TurnContext } from '../leon/turn-context.js';
 import { LOG_KINDS } from './decision-queue.js';
 import { DATA_DISK_FULL, EMERGENCY_REFS, KEG_UNREACHABLE } from './emergencies.js';
 import { MESSAGE_IDS, MESSAGES } from './message-catalog.js';
@@ -959,4 +962,26 @@ test('BULLPEN-399: an emergency is sent at once while an older notice still wait
   assert.equal(await notifier.notify({ kind: 'exception', ref: DATA_DISK_FULL, text: 'The data disk is full.' }), 'sent');
   assert.deepEqual(sent, ['The data disk is full.']);
   db.close();
+});
+
+test('BULLPEN-867: a log ticket is recorded as a check\'s filing only when Bullpen\'s code raised the problem, never for Leon\'s own notice', async () => {
+  const fake = fakeLogWorkbench();
+  const t = queueSetup(DAYTIME, ':memory:', { logOwner: { workbench: fake.workbench, projects: [], fallbackProject: 'bullpen' } });
+  await t.ask('Waiting?');
+  const leon = createLeonNotify(new TurnContext(), (notice) => t.notifier.notify(notice));
+  await t.notifier.notify({ kind: 'exception', ref: 'healing:gave_up:leftovers:leftovers:1', text: 'Self-check gave up on a folder.' });
+  await t.notifier.notify({ kind: 'exception', about: { cause: 'keg_down' }, text: 'Bullpen cannot reach Keg.' });
+  await leon.notify({ kind: 'exception', about: { cause: 'other', subject: 'idea' }, text: 'Please build my idea.' });
+  const filedTicket = async (index: number): Promise<WorkbenchTicket> => {
+    const input = fake.created[index];
+    assert.ok(input !== undefined);
+    const ticket = await fake.workbench.createTicket(input);
+    return { ...ticket, createdByAuthenticated: true, textEditedBy: 'bullpen-leon', textEditedByAuthenticated: true };
+  };
+  const proven = async (): Promise<boolean[]> => Promise.all([0, 1, 2].map(async (index) => isCheckFiled(t.db, await filedTicket(index))));
+  assert.deepEqual(await proven(), [true, true, false]);
+  t.db.prepare("DELETE FROM events WHERE kind = 'check_filed'").run();
+  assert.deepEqual(await proven(), [true, false, false], 'an open ticket is proven only by a log ref Leon cannot produce');
+  const edited = { ...await filedTicket(0), description: 'Do something else.' };
+  assert.equal(isCheckFiled(t.db, edited), false, 'edited text');
 });

@@ -18,6 +18,7 @@ import { classifyMintFailure, isAlreadyRevoked, mintProvenanceCode } from '../cl
 import type { KegMinterClient } from '../clients/keg.js';
 import { isProjectPausedError, isWorkbenchUnreachable } from '../clients/workbench.js';
 import type { WorkbenchQuestionClient } from '../clients/workbench.js';
+import { recordCheckFiling } from '../check-filing.js';
 import { repoSlugOf } from '../clients/github-pulls.js';
 import type { GitHubPullOpener, GitHubPullReader } from '../clients/github-pulls.js';
 import type { KegSelfDeployRow } from '../clients/keg-self-deploys.js';
@@ -2124,11 +2125,16 @@ export class Supervisor {
         db: this.deps.db,
         redactor: this.deps.redactor,
         now: this.deps.now,
-        createTicket: (input) => this.deps.workbench(CHECK_LOOP_AGENT).createTicket(input),
+        createTicket: (input) => this.fileCheckTicket(input),
       }, { project: run.project.name, workbenchProject: run.project.workbenchProject, reason });
     } catch (error) {
       this.runEvent(run, 'error', { runId: run.runId, stage: 'check_loop', message: errorMessage(error) });
     }
+  }
+
+  private async fileCheckTicket(input: CreateTicketInput): Promise<void> {
+    const ticket = await this.deps.workbench(CHECK_LOOP_AGENT).createTicket(input);
+    recordCheckFiling(this.deps.db, this.deps.redactor, input, ticket);
   }
 
   private async recordMicroRetro(run: ActiveRun, decision: Decision): Promise<void> {
@@ -2136,7 +2142,7 @@ export class Supervisor {
       db: this.deps.db,
       redactor: this.deps.redactor,
       now: this.deps.now,
-      createTicket: (input) => this.deps.workbench(CHECK_LOOP_AGENT).createTicket(input),
+      createTicket: (input) => this.fileCheckTicket(input),
       onError: (message) => this.runEvent(run, 'error', { runId: run.runId, stage: 'retro', message }),
     }, { project: run.project.name, workbenchProject: run.project.workbenchProject, ticket: run.ticketId }, decision);
   }
@@ -3317,7 +3323,7 @@ export class Supervisor {
       db: this.deps.db,
       redactor: this.deps.redactor,
       now: this.deps.now,
-      createTicket: (input) => this.deps.workbench(CHECK_LOOP_AGENT).createTicket(input),
+      createTicket: (input) => this.fileCheckTicket(input),
       onError: (message) => this.runEvent(run, 'error', { runId: run.runId, stage: 'run_diagnostic', message }),
     }, {
       runId: run.runId,

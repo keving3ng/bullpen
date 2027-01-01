@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
-import type { WorkbenchClient } from '../clients/workbench.js';
+import type { CreateTicketInput, WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
 import { readResult } from '../read-result.js';
 import { isFinalStatus } from '../workbench-contract.js';
 
@@ -20,12 +20,17 @@ export interface LogProblem {
   topic: string | undefined;
   text: string;
   at: string;
+  onFiled?: (input: CreateTicketInput, ticket: WorkbenchTicket) => void;
 }
 
+export const GAVE_UP_REF = 'notice_queue:gave_up';
 const LOG_OWNER_LABEL = 'leon-log';
+const LOG_INTRO = 'Bullpen reported this problem to Leon\'s log with no ticket, so this ticket owns it.';
+const LOG_ACCEPTANCE = '- The problem is fixed, or the ticket says why it needs no fix.\n- The same log ref does not come back.';
+const REPLACED_LINE = /^(?:\nIt happened before on [A-Z]+-\d+, which is closed or could not be read\.)?$/;
 const TITLE_CHARS = 90;
 const KEY_HEX_CHARS = 24;
-const GIVE_UP_REF = /^(healing:gave_up:.+):\d+$/;
+const HEALING_REF = /^(healing:gave_up:.+):\d+$/;
 
 function projectFor(deps: LogOwnerDeps, topic: string | undefined): string {
   if (topic === undefined) return deps.fallbackProject;
@@ -44,7 +49,7 @@ function earlierTicket(db: DatabaseSync, ref: string): string | undefined {
 type Warn = (message: string) => void;
 
 async function openTicketForSameGiveUp(deps: LogOwnerDeps, db: DatabaseSync, problem: LogProblem, warn: Warn): Promise<string | undefined> {
-  const condition = GIVE_UP_REF.exec(problem.ref)?.[1];
+  const condition = HEALING_REF.exec(problem.ref)?.[1];
   if (condition === undefined) return undefined;
   const ticket = firstTicket(
     db
@@ -71,6 +76,28 @@ function titleOf(text: string): string {
   return line.length <= TITLE_CHARS ? line : `${line.slice(0, TITLE_CHARS - 1)}\u2026`;
 }
 
+function titleFor(text: string): string {
+  return `Leon log: ${titleOf(text)}`;
+}
+
+function descriptionTail(text: string, ref: string): string {
+  return `\n\n${text}\n\nLog ref: ${ref}`;
+}
+
+function isTemplateOf(ticket: WorkbenchTicket, ref: string, text: string): boolean {
+  const tail = descriptionTail(text, ref);
+  if (ticket.title !== titleFor(text) || ticket.acceptance !== LOG_ACCEPTANCE) return false;
+  if (!ticket.description.startsWith(LOG_INTRO) || !ticket.description.endsWith(tail)) return false;
+  return REPLACED_LINE.test(ticket.description.slice(LOG_INTRO.length, -tail.length));
+}
+
+export function isEarlierLogTicket(db: DatabaseSync, ticket: WorkbenchTicket): boolean {
+  return db
+    .prepare("SELECT ref, text FROM decision_queue WHERE kind = 'exception' AND tickets = ? AND ref IS NOT NULL AND ref NOT LIKE 'exception:%' AND ref != ?")
+    .all(ticket.id.toUpperCase(), GAVE_UP_REF)
+    .some((row) => isTemplateOf(ticket, String(row['ref']), String(row['text'])));
+}
+
 function keyOf(project: string, ref: string, replaced: string | undefined): string {
   const identity = [project, ref, ...(replaced === undefined ? [] : [replaced])].join('\n');
   return `leon-log-${createHash('sha256').update(identity).digest('hex').slice(0, KEY_HEX_CHARS)}`;
@@ -85,14 +112,16 @@ export async function ownerTicketFor(deps: LogOwnerDeps, db: DatabaseSync, probl
     return earlier;
   }
   const project = projectFor(deps, problem.topic);
-  const ticket = await deps.workbench.createTicket({
+  const input: CreateTicketInput = {
     projectId: project,
-    title: `Leon log: ${titleOf(problem.text)}`,
-    description: ['Bullpen reported this problem to Leon\'s log with no ticket, so this ticket owns it.', ...(replaced === undefined ? [] : [`It happened before on ${replaced}, which is closed or could not be read.`]), '', problem.text, '', `Log ref: ${problem.ref}`].join('\n'),
-    acceptance: '- The problem is fixed, or the ticket says why it needs no fix.\n- The same log ref does not come back.',
+    title: titleFor(problem.text),
+    description: [LOG_INTRO, ...(replaced === undefined ? [] : [`It happened before on ${replaced}, which is closed or could not be read.`])].join('\n') + descriptionTail(problem.text, problem.ref),
+    acceptance: LOG_ACCEPTANCE,
     labels: [LOG_OWNER_LABEL],
     status: 'needs_spec',
     idempotencyKey: keyOf(project, problem.ref, replaced),
-  });
+  };
+  const ticket = await deps.workbench.createTicket(input);
+  problem.onFiled?.(input, ticket);
   return ticket.id;
 }

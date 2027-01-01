@@ -2661,7 +2661,8 @@ only after Kevin taps Approve in keg-stamper, or when he asks Leon for it in his
 
 Kevin allowed this permanently on 24 Dec 2026: an ordinary ticket in the `bullpen` project starts without a tap when
 someone he trusts filed it. On 27 Dec 2026 he extended this to Workbench (`bench`); it covers no other project. He also
-allowed tickets filed by Bullpen's own release reviewer (BULLPEN-633, see "Release reviewer tickets" below). Code: `src/scheduler/self-start-rule.ts` (the fixed rules),
+allowed tickets filed by Bullpen's own release reviewer (BULLPEN-633, see "Release reviewer tickets" below) and by
+Bullpen's own checks (BULLPEN-867, see "Check tickets" below). Code: `src/scheduler/self-start-rule.ts` (the fixed rules),
 `src/scheduler/sensitivity-check.ts` (the model check), `src/scheduler/auto-dispatch.ts`. It replaced the one-off start
 window of 23 to 25 December (BULLPEN-326). On 27 Dec 2026 Kevin let a second agent decide which tickets need his OK, so
 the word list is gone (BULLPEN-583).
@@ -2670,7 +2671,7 @@ A ticket starts by the rule only when all of this holds; anything else asks Kevi
 
 - **Creator.** Workbench authenticated the creator as `human` or `claude-mac` (`created_by_authenticated`); the name alone
   never counts, and neither does `BULLPEN_SELF_TRUSTED_CREATORS`. The ticket is not marked as from outside. The one
-  other creator is the release reviewer, below.
+  other creators are the release reviewer and Bullpen's checks, below.
 - **Editor.** Workbench vouches for the last edit of the text and labels (`text_edited_by_authenticated`) and names
   `human` or `claude-mac` (`text_edited_by`). No recorded editor asks.
 - **Release reviewer tickets.** A ticket counts as the reviewer's only when all of this holds: Workbench authenticated
@@ -2681,6 +2682,17 @@ A ticket starts by the rule only when all of this holds; anything else asks Kevi
   also needs an `ordinary` verdict. Every other rule below applies to it. It gets no other trust: it is not a release
   anchor, joins no leftover queue and Keg's rule does not approve it. Left-over items (`unreachable-item`) are not
   covered and stay held.
+- **Check tickets (BULLPEN-867).** On 1 Jan 2027 Kevin decided that tickets filed by Bullpen's own checks join the queue
+  without asking him, open ones included: the self-check log (`bullpen-leon`), the check loop, run retros and repeated
+  run failures (`bullpen-check-loop`) and the weekly review (`bullpen-audit`). A creator or label alone proves nothing.
+  Workbench must have authenticated the same name as creator and last editor, and Bullpen's event log must hold the
+  `check_filed` record its code wrote when it filed the ticket, with a digest that still matches the text and labels.
+  A log ticket for a notice Leon wrote himself gets no record. Open tickets without a record count only when the log
+  entry's ref is one Leon's notices cannot have (not `exception:...`) and title, description and acceptance are still
+  exactly what that entry produces, or, for the weekly review, when its `review_ticket` event names the finding the
+  description starts with. Open check-loop, retro and run-failure tickets have no such record and still ask
+  (`src/check-filing.ts`). These tickets pass the same gates as release reviewer tickets, are not treated as from
+  outside, get no other trust, and every other rule below applies to them.
 - **No reason to ask.** No unreadable label, no earlier denial, no start request still waiting for an answer.
 - **Labels.** None of `security`, `security-core`, `money`, `public`, `player-data`, `secrets`, `needs-kevin` (or anything
   starting with it), `design-choice`, `decision`, `human`, `human-only`, `human-step`, `hold`, `on-hold`. Case, spaces,
@@ -3113,7 +3125,8 @@ to Ready, or blocks it with a question for Kevin when that would mean guessing. 
   `created_by` matches none of `TRUSTED_CREATOR_PATTERNS` (`src/triage/provenance.ts`): `human`,
   `claude-mac`, `mcp-*`, `codex-*`, `keg-*`, `bullpen-leon`, `bullpen-audit`, `bullpen-release`,
   `knowledge-import`, `project-discovery`; after Workbench's auth cutover a listed name counts only when
-  Workbench authenticated the ticket or it predates the cutover (see "Authenticated creators"). `bullpen-release`
+  Workbench authenticated the ticket or it predates the cutover (see "Authenticated creators"). A ticket with a
+  `check_filed` record is not external either (BULLPEN-867, see "Check tickets"). `bullpen-release`
   (BULLPEN-256, Kevin's decision) is the release job, so the release reviewer's findings reach normal triage
   without the outside-ticket question. Those findings are model-written from diff and commit text, so this trust
   stops there: `bullpen-release` is **not** a self-ticket creator (`SELF_TRUSTED_CREATORS`), and dispatch

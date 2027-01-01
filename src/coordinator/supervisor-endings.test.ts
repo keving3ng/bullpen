@@ -476,6 +476,7 @@ test('BULLPEN-115: a blocked run whose reason came back files one check ticket f
   const input = filed[0]?.args[0] as Record<string, unknown>;
   assert.deepEqual([input['projectId'], input['status'], input['labels']], ['pour', 'needs_spec', ['slop-proof', 'check']]);
   assert.match(String(input['description']), /POUR-3, POUR-7/);
+  assert.equal(h.events().filter((event) => event.kind === 'check_filed').length, 1, 'BULLPEN-867');
   const first = makeHarness({ fixture: 'stream-ok.jsonl', result: { status: 'blocked', summary: 'Stuck', evidence: {}, blocker_reason: 'tests fail on main' } });
   await dispatchAndWait(first);
   assert.equal(first.wbCalls.filter((call) => call.method === 'createTicket').length, 0, 'a first blocker files nothing');
@@ -494,6 +495,7 @@ test('BULLPEN-130: a finished run stores its micro-retro, and the second report 
   assert.equal(filed.length, 1);
   assert.equal(filed[0]?.agent, 'bullpen-check-loop');
   assert.deepEqual((filed[0]?.args[0] as Record<string, unknown>)['labels'], ['self-improvement', 'slop-proof', 'check']);
+  assert.equal(second.events().filter((event) => event.kind === 'check_filed').length, 1, 'BULLPEN-867');
 });
 
 test('BULLPEN-115: a done fix for a check-labelled ticket that changed no test says so in its summary; one that changed a test does not', async () => {

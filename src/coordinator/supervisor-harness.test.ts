@@ -358,7 +358,8 @@ function fakeWorkbench(calls: WbCall[], options: FakeOptions, states: FakeTicket
       async createTicket(input) {
         record('createTicket', input);
         if (options.createTicketFails === true) throw new Error('could not file the ticket');
-        return makeTicket();
+        const { title, description, acceptance, labels } = input;
+        return { ...makeTicket(), title, description, acceptance, labels: labels ?? [] };
       },
       async updateTicket(id, version, patch, claimToken) {
         record('updateTicket', id, version, patch, claimToken);

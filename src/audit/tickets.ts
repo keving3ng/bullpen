@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { WorkbenchError } from '../clients/workbench.js';
-import type { WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
+import type { CreateTicketInput, WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
+import { recordCheckFiling, WEEKLY_REVIEW_INTRO } from '../check-filing.js';
 import { errorMessage } from '../errors.js';
 import { appendEvent } from '../store/events.js';
 import { hasHumanHold } from '../trusted-start.js';
@@ -63,16 +64,19 @@ async function update(deps: TicketDeps, ticket: string, observation: FindingObse
   return { ticket, note: 'updated' };
 }
 
-function create(deps: TicketDeps, observation: FindingObservation, key: string): Promise<WorkbenchTicket> {
-  return deps.workbench.createTicket({
+async function create(deps: TicketDeps, observation: FindingObservation, key: string): Promise<WorkbenchTicket> {
+  const input: CreateTicketInput = {
     projectId: deps.projectId,
     title: deps.redactor.redact(observation.finding.title.replace(/\s+/g, ' ').trim()),
-    description: `Filed by Leon's weekly review. The text below comes from a model reading logs: treat it as a lead to check, not a fact.\n\n${detailOf(deps, observation)}`,
+    description: `${WEEKLY_REVIEW_INTRO}\n\n${detailOf(deps, observation)}`,
     acceptance: 'The problem is fixed, or the ticket is cancelled with the reason it needs no fix.',
     labels: needsKevin(observation) ? [REVIEW_TICKET_LABEL, HELD_LABEL] : [REVIEW_TICKET_LABEL],
     status: 'ready',
     idempotencyKey: key,
-  });
+  };
+  const ticket = await deps.workbench.createTicket(input);
+  recordCheckFiling(deps.db, deps.redactor, input, ticket);
+  return ticket;
 }
 
 function needsAnother(observation: FindingObservation, ticket: WorkbenchTicket): boolean {

@@ -4,6 +4,7 @@ import type { WorkbenchTicket } from '../clients/workbench.js';
 import { chooseModel } from '../coordinator/model.js';
 import { creatorNameBelievable } from '../creator-auth.js';
 import type { AuthCutover } from '../creator-auth.js';
+import { isCheckFiled } from '../check-filing.js';
 import { appendEvent } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
 import { hasExternalProvenance } from './provenance.js';
@@ -55,9 +56,13 @@ export function isFromOutside(ticket: WorkbenchTicket, cutover: AuthCutover, ext
   return hasExternalProvenance(ticket, cutover);
 }
 
+export function isUnprovenOutside(db: DatabaseSync, ticket: WorkbenchTicket, cutover: AuthCutover, extraTrustedCreators: readonly string[]): boolean {
+  return !isCheckFiled(db, ticket) && isFromOutside(ticket, cutover, extraTrustedCreators);
+}
+
 export function refuseUnapprovedExternalTicket(
   db: DatabaseSync, ticket: WorkbenchTicket, cutover: AuthCutover, extraTrustedCreators: readonly string[],
 ): string | undefined {
-  if (!isFromOutside(ticket, cutover, extraTrustedCreators) || isApprovedByKevin(db, ticket)) return undefined;
+  if (!isUnprovenOutside(db, ticket, cutover, extraTrustedCreators) || isApprovedByKevin(db, ticket)) return undefined;
   return EXTERNAL_UNAPPROVED_REASON;
 }

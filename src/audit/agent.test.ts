@@ -49,8 +49,8 @@ function recordingWorkbench(calls: WbCall[], statuses: Record<string, string> = 
     get: (_target, property) => async (...args: unknown[]) => {
       calls.push({ method: String(property), args });
       if (property === 'createTicket') {
-        const { idempotencyKey, labels } = args[0] as { idempotencyKey: string; labels: string[] };
-        const made = byKey.get(idempotencyKey) ?? { id: `T-${byKey.size + 1}`, status: statuses[idempotencyKey] ?? 'ready', labels };
+        const { idempotencyKey, labels, title, description, acceptance } = args[0] as { idempotencyKey: string; labels: string[]; title: string; description: string; acceptance: string };
+        const made = byKey.get(idempotencyKey) ?? { id: `T-${byKey.size + 1}`, status: statuses[idempotencyKey] ?? 'ready', labels, title, description, acceptance };
         byKey.set(idempotencyKey, made);
         return made;
       }
@@ -251,6 +251,7 @@ test('BULLPEN-547: each finding is filed once, updates the open ticket that cove
   const created = wbCalls.filter((call) => call.method === 'createTicket').map((call) => call.args[0] as { title: string; labels: string[]; description: string });
   assert.deepEqual(created.map((ticket) => [ticket.title, ticket.labels]), [['New problem', ['weekly-review']], ['Unsure problem', ['weekly-review', 'decision']]]);
   assert.match(created[0]?.description ?? '', /<untrusted source="events">\s*Fix: New problem/);
+  assert.equal(s.db.prepare("SELECT COUNT(*) AS n FROM events WHERE kind = 'check_filed'").get()?.['n'], 2, 'BULLPEN-867');
   assert.deepEqual(wbCalls.filter((call) => call.method === 'comment').map((call) => call.args[0]), ['BULLPEN-7']);
   wbCalls.length = 0;
   await run([{ ...finding(evidence, 'New problem'), decision: 'none' }]);

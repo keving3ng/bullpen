@@ -126,9 +126,9 @@ export function refuseUntrustedSelfTicket(
   projects: readonly ProjectConfig[],
   extraTrustedCreators: readonly string[],
   cutover: AuthCutover,
-  reviewerFiled = false,
+  bullpenFiled = false,
 ): string | undefined {
-  if (reviewerFiled) return undefined;
+  if (bullpenFiled) return undefined;
   const self = isSelfTicket(ticket, projects) || projectName === SELF_PROJECT;
   const protectedName = self ? SELF_PROJECT : (protectedProjectOfTicket(ticket, projects) ?? (PROTECTED_PROJECTS.includes(projectName) ? projectName : undefined));
   if (protectedName === undefined) return undefined;

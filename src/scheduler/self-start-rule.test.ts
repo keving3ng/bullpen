@@ -6,7 +6,8 @@ import { openDatabase } from '../store/db.js';
 import { appendEvent } from '../store/events.js';
 import { Redactor } from '../store/redact.js';
 import { markTicketStartApproved, recordTicketStart } from '../store/ticket-starts.js';
-import { checkDigest, verdictDigest, isReviewerFiled, ruleAllowsClaim, ruleCovers } from './self-start-rule.js';
+import { recordCheckFiling, WEEKLY_REVIEW_INTRO } from '../check-filing.js';
+import { checkDigest, verdictDigest, isBullpenFiled, isReviewerFiled, ruleAllowsClaim, ruleCovers } from './self-start-rule.js';
 
 const NOW = new Date('2026-12-25T18:00:00Z');
 const ORDINARY: WorkbenchTicket = {
@@ -169,4 +170,54 @@ test('BULLPEN-633: a release reviewer ticket is still asked about for everything
     arrange?.(db);
     assert.equal(ruleCovers(db, { ...REVIEWER, ...overrides }), false, name);
   }
+});
+
+const CHECKED: WorkbenchTicket = { ...ORDINARY, createdBy: 'bullpen-check-loop', textEditedBy: 'bullpen-check-loop' };
+
+function fileByCheck(db: Db, ticket: WorkbenchTicket = CHECKED): void {
+  const { title, description, acceptance, labels } = ticket;
+  recordCheckFiling(db, new Redactor(), { projectId: ticket.projectId, title, description, acceptance, labels, status: 'needs_spec', idempotencyKey: 'key' }, ticket);
+}
+
+const REVIEWED: Partial<WorkbenchTicket> = { createdBy: 'bullpen-audit', textEditedBy: 'bullpen-audit', description: `${WEEKLY_REVIEW_INTRO}\n\nFinding f1. Evidence: event 1.` };
+
+function logReview(db: Db, finding: string): void {
+  appendEvent(db, new Redactor(), { actor: 'audit', kind: 'review_ticket', ticket: ORDINARY.id, payload: { finding } });
+}
+
+test('BULLPEN-867: a ticket starts by rule as a Bullpen check\'s only with the record of that filing and unchanged authenticated text', () => {
+  const as = (createdBy: string): Partial<WorkbenchTicket> => ({ createdBy, textEditedBy: createdBy });
+  const cases: Array<[string, Partial<WorkbenchTicket>, (db: Db) => void, boolean]> = [
+    ['a check-loop filing', {}, (db) => fileByCheck(db), true],
+    ['a log filing', as('bullpen-leon'), (db) => fileByCheck(db, { ...CHECKED, ...as('bullpen-leon') }), true],
+    ['a review filing', as('bullpen-audit'), (db) => fileByCheck(db, { ...CHECKED, ...as('bullpen-audit') }), true],
+    ['a review filed before filings were recorded', REVIEWED, (db) => logReview(db, 'f1'), true],
+    ['a review record for another finding', REVIEWED, (db) => logReview(db, 'f2'), false],
+    ['a review record naming a ticket it did not write', as('bullpen-audit'), (db) => logReview(db, 'f1'), false],
+    ['creator and labels alone', { ...as('bullpen-leon'), labels: ['leon-log'] }, () => undefined, false],
+    ['a creator that is no check', as('bullpen-triage'), (db) => fileByCheck(db, { ...CHECKED, ...as('bullpen-triage') }), false],
+    ['text changed since filing', { description: 'Do something else.' }, (db) => fileByCheck(db), false],
+    ['edited by another agent', { textEditedBy: 'bullpen-triage' }, (db) => fileByCheck(db), false],
+    ['editor not vouched for', { textEditedByAuthenticated: false }, (db) => fileByCheck(db), false],
+    ['creator not authenticated', { createdByAuthenticated: false }, (db) => fileByCheck(db), false],
+    ['from outside', { externalSource: true }, (db) => fileByCheck(db), false],
+    ['another protected project', { projectId: 'infra' }, (db) => fileByCheck(db), false],
+  ];
+  for (const [name, overrides, arrange, expected] of cases) {
+    const db = openDatabase(':memory:');
+    arrange(db);
+    assert.equal(isBullpenFiled(db, { ...CHECKED, ...overrides }), expected, name);
+    assert.equal(ruleCovers(db, { ...CHECKED, ...overrides }), expected, name);
+  }
+});
+
+test('BULLPEN-867: a ticket a check filed is still asked about for a held label or an earlier denial', () => {
+  const held: WorkbenchTicket = { ...CHECKED, labels: ['decision'] };
+  const db = openDatabase(':memory:');
+  fileByCheck(db, held);
+  assert.equal(ruleCovers(db, held), false, 'held label');
+  const denied = openDatabase(':memory:');
+  fileByCheck(denied);
+  logStart(denied, 'denied');
+  assert.equal(ruleCovers(denied, CHECKED), false, 'denied before');
 });

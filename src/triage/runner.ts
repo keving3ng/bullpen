@@ -5,6 +5,7 @@ import { creatorNameBelievable, NO_CUTOVER } from '../creator-auth.js';
 import { hasNoBullpenLabel, PROTECTED_WORKBENCH_PROJECTS, SELF_TRUSTED_CREATORS } from '../dispatch-authority.js';
 import type { AuthCutover } from '../creator-auth.js';
 import type { JobRunner } from '../scheduler/scheduler.js';
+import { isCheckFiled } from '../check-filing.js';
 import { appendEvent } from '../store/events.js';
 import { activeHold } from '../store/holds.js';
 import { TRIAGE_JOB_NAME } from '../store/jobs.js';
@@ -241,7 +242,7 @@ async function triageOne(deps: TriageRunDeps, state: RunState, candidate: Triage
   }
   const redact = (text: string): string => deps.redactor.redact(text);
   const settled = await settledByTess(deps, state, candidate, validation.decision);
-  const provenanced = enforceProvenance(candidate.ticket, settled, state.cutover);
+  const provenanced = isCheckFiled(deps.db, candidate.ticket) ? settled : enforceProvenance(candidate.ticket, settled, state.cutover);
   const decision = cleanDecision(isProtectedCandidate(deps, candidate) ? withoutTriageText(provenanced) : provenanced, redact);
   const outcome = await applyDecision(deps.workbench, candidate.ticket, decision, redact, deps.questions);
   if (outcome.kind === 'conflict') {

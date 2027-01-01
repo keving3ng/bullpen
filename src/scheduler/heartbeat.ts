@@ -770,7 +770,7 @@ function lateRefusal(deps: HeartbeatDeps, candidate: ReadyCandidate, now: Date):
 }
 
 function startsUnattendedInWorkbench(candidate: ReadyCandidate): boolean {
-  return candidate.start?.trusted === true || candidate.start?.reviewerFiled === true;
+  return candidate.start?.trusted === true || candidate.start?.bullpenFiled === true;
 }
 
 function isLocalFull(deps: HeartbeatDeps): boolean {

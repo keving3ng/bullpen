@@ -15,7 +15,7 @@ import type { HasKegToken } from '../keg-token-presence.js';
 import { START_UNAPPROVED_REASON } from '../ticket-starts.js';
 import type { StartStatus, TicketStartGate } from '../ticket-starts.js';
 import { hasHumanHold, isTrustedCreatorStart } from '../trusted-start.js';
-import { checkFailedRecently, isReviewerFiled, recordedVerdict, ruleAllowsClaim, ruleCovers, selfStartProjectOf } from './self-start-rule.js';
+import { checkFailedRecently, isBullpenFiled, recordedVerdict, ruleAllowsClaim, ruleCovers, selfStartProjectOf } from './self-start-rule.js';
 import { CHECK_FAILED_HOLD, startHeldBy } from './start-hold.js';
 import type { SelfStartCheck } from './self-start-rule.js';
 import { refuseUnapprovedExternalTicket, ticketFingerprint } from '../triage/approval.js';
@@ -47,7 +47,7 @@ export interface ReadyCandidate {
   held?: true;
   notStarted?: string;
   onBeckwith?: true;
-  start?: { fingerprint: string; status: StartStatus; trusted?: true; selfStart?: true; reviewerFiled?: true };
+  start?: { fingerprint: string; status: StartStatus; trusted?: true; selfStart?: true; bullpenFiled?: true };
 }
 
 export interface ReadyCandidateDeps {
@@ -167,7 +167,7 @@ async function refusalBeforeDirective(
   }
   const humanRefusal = refuseSupervisedStart(project, ticket) ?? refuseHeldProject(ticket, project);
   if (humanRefusal !== undefined) return humanRefusal;
-  return (await policyRefusal(deps, project.name, ticket, openSubtickets, cutoverOnce, isReviewerFiled(deps.db, ticket)))
+  return (await policyRefusal(deps, project.name, ticket, openSubtickets, cutoverOnce, isBullpenFiled(deps.db, ticket)))
     ?? capabilityRefusal(preflightTicket(ticket, project, deps.projects, isProtectedProject(project)));
 }
 
@@ -175,9 +175,9 @@ type PolicyDeps = Pick<ReadyCandidateDeps, 'db' | 'projects' | 'selfTrustedCreat
 
 async function policyRefusal(
   deps: PolicyDeps, projectName: string, ticket: WorkbenchTicket, openSubtickets: readonly string[], cutoverOnce: CutoverOnce,
-  reviewerFiled: boolean,
+  bullpenFiled: boolean,
 ): Promise<string | undefined> {
-  const selfRefusal = refuseUntrustedSelfTicket(ticket, projectName, deps.projects, deps.selfTrustedCreators, await cutoverOnce(), reviewerFiled);
+  const selfRefusal = refuseUntrustedSelfTicket(ticket, projectName, deps.projects, deps.selfTrustedCreators, await cutoverOnce(), bullpenFiled);
   if (selfRefusal !== undefined) return selfRefusal;
   const externalRefusal = refuseUnapprovedExternalTicket(deps.db, ticket, await cutoverOnce(), deps.selfTrustedCreators);
   if (externalRefusal !== undefined) return externalRefusal;
@@ -197,8 +197,8 @@ export async function refuseHandoff(deps: HandoffCheckDeps, ticket: WorkbenchTic
   const inactive = (await deps.workbench.listProjects()).some((project) => project.id === ticket.projectId && project.status !== 'active');
   if (inactive) return `Workbench project ${ticket.projectId} is paused or archived`;
   const subtickets = (await openSubticketsOf(deps.workbench, ticket.projectId, [ticket])).get(ticket.id.toUpperCase()) ?? [];
-  const reviewerMayStart = isReviewerFiled(deps.db, ticket) && ruleAllowsClaim(deps.db, ticket);
-  const refusal = await policyRefusal(deps, ticket.projectId, ticket, subtickets, deps.authCutover, reviewerMayStart);
+  const bullpenMayStart = isBullpenFiled(deps.db, ticket) && ruleAllowsClaim(deps.db, ticket);
+  const refusal = await policyRefusal(deps, ticket.projectId, ticket, subtickets, deps.authCutover, bullpenMayStart);
   if (refusal !== undefined) return refusal;
   const directive = resolveDispatchDirective(deps.db, ticket, undefined);
   if (!directive.ok) return directive.reason;
@@ -237,7 +237,7 @@ async function candidateFor(
   const start = realStatus === undefined ? undefined : {
     fingerprint: ticketFingerprint(ticket), status: ruled === 'start' ? 'approved' as const : realStatus,
     ...(trusted ? { trusted: true as const } : {}), ...(ruled === 'start' ? { selfStart: true as const } : {}),
-    ...(isReviewerFiled(deps.db, ticket) ? { reviewerFiled: true as const } : {}),
+    ...(isBullpenFiled(deps.db, ticket) ? { bullpenFiled: true as const } : {}),
   };
   const passed = { ...base, directiveId: directive.directiveId, ...(start === undefined ? {} : { start }) };
   if (start !== undefined && start.status !== 'approved') return { ...passed, verdict: 'refused', reason: startUnapprovedReason(deps, ticket, start.status, ruled) };
