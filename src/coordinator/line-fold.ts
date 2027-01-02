@@ -72,7 +72,7 @@ function noteCommands(target: FoldTarget, context: FoldContext, parsed: ParsedLi
 
 function noteSuiteRuns(target: FoldTarget, context: FoldContext, parsed: ParsedLine, sink: LineSink): void {
   const testCommand = context.project.testCommand.join(' ');
-  for (const record of target.suiteRuns.observe(parsed, testCommand, context.atMs, context.activeRuns)) {
+  for (const record of target.suiteRuns.observe(parsed, testCommand, context.atMs, context.activeRuns, context.checkoutDir)) {
     sink.event({ kind: SUITE_RUN_EVENT, payload: { runId: context.runId, ...record } });
   }
 }

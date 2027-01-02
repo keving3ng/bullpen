@@ -41,6 +41,12 @@ export interface ToolResult {
   text: string;
 }
 
+export interface BackgroundEnd {
+  id: string;
+  exitCode: number | undefined;
+  outputFile: string | undefined;
+}
+
 export interface ParsedLine {
   events: ParsedEvent[];
   rateLimit?: RateLimitSignal;
@@ -56,7 +62,9 @@ export interface ParsedLine {
   toolResultIds: string[];
   toolResults: ToolResult[];
   backgroundedIds: string[];
+  backgroundEnds: BackgroundEnd[];
   editedPaths: string[];
+  readFiles: Array<{ id: string; path: string }>;
   startedCommands: StartedCommand[];
 }
 
@@ -161,6 +169,8 @@ function toolUseEvents(block: JsonObject, commands: RunCommands | undefined, par
   const input = block['input'];
   const edited = EDIT_TOOL_NAMES.includes(name) && isObject(input) ? asString(input['file_path']) ?? asString(input['notebook_path']) : undefined;
   if (edited !== undefined) parsed.editedPaths.push(edited);
+  const read = name === 'Read' && isObject(input) ? asString(input['file_path']) : undefined;
+  if (read !== undefined && id !== undefined) parsed.readFiles.push({ id, path: read });
   const started = startedCommandOf(name, block);
   if (started !== undefined) parsed.startedCommands.push(started);
   const command = name === 'Bash' && isObject(input) ? asString(input['command']) : undefined;
@@ -250,6 +260,15 @@ function parseUser(line: JsonObject, parsed: ParsedLine): void {
   }
 }
 
+const BACKGROUND_EXIT: ReadonlyMap<unknown, RegExp> = new Map([['completed', / completed \(exit code (\d+)\)$/], ['failed', / failed with exit code (\d+)$/]]);
+
+function parseTaskEnd(line: JsonObject, parsed: ParsedLine): void {
+  const id = asString(line['tool_use_id']);
+  if (id === undefined) return;
+  const code = BACKGROUND_EXIT.get(line['status'])?.exec(asString(line['summary']) ?? '')?.[1];
+  parsed.backgroundEnds.push({ id, exitCode: code === undefined ? undefined : Number(code), outputFile: asString(line['output_file']) });
+}
+
 function findUtilization(info: JsonObject, rateLimitType: string | undefined): number | undefined {
   const direct = asNumber(info['utilization']);
   if (direct !== undefined) return direct;
@@ -333,7 +352,7 @@ function parseResult(line: JsonObject, parsed: ParsedLine): void {
 }
 
 export function parseStreamLine(line: string, commands?: RunCommands): ParsedLine {
-  const parsed: ParsedLine = { events: [], subagentIds: [], toolResultIds: [], toolResults: [], backgroundedIds: [], editedPaths: [], startedCommands: [] };
+  const parsed: ParsedLine = { events: [], subagentIds: [], toolResultIds: [], toolResults: [], backgroundedIds: [], backgroundEnds: [], editedPaths: [], readFiles: [], startedCommands: [] };
   let value: unknown;
   try {
     value = JSON.parse(line);
@@ -353,6 +372,7 @@ export function parseStreamLine(line: string, commands?: RunCommands): ParsedLin
   else if (type === 'rate_limit_event') parseRateLimit(value, parsed);
   else if (type === 'result') parseResult(value, parsed);
   else if (type === 'system' && value['subtype'] === 'init') parseStart(value, parsed);
+  else if (type === 'system' && value['subtype'] === 'task_notification') parseTaskEnd(value, parsed);
   return parsed;
 }
 

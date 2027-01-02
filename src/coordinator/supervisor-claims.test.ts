@@ -420,13 +420,16 @@ test('BULLPEN-614, BULLPEN-710: a delivery is recorded only for a commit on main
     ['merged and waiting for its release', { result: waiting, gitResult: mainHolds, overpourDeploy: SELF_DEPLOY_PROJECT_DEPLOY, overpourWorkbenchProject: 'bullpen', claimProjectId: 'bullpen' }, ['unknown']],
     ['no test run seen', { result: DONE_RESULT, gitResult: mainHolds, fixture: 'stream-read-done.jsonl' }, []],
     ['the last test run failed', { result: DONE_RESULT, gitResult: mainHolds, fixture: 'stream-suite-failed.jsonl' }, []],
+    ['BULLPEN-870: a background test run passed', { result: DONE_RESULT, gitResult: mainHolds, fixture: 'stream-suite-background-passed.jsonl' }, ['healthy']],
+    ['BULLPEN-870: a background test run failed', { result: DONE_RESULT, gitResult: mainHolds, fixture: 'stream-suite-background-failed.jsonl' }, []],
+    ['BULLPEN-870: a background test run never ended', { result: DONE_RESULT, gitResult: mainHolds, fixture: 'stream-suite-background-unfinished.jsonl' }, []],
     ['commit not on main', { result: DONE_RESULT, gitResult: notOnMain }, []],
     ['full commit id not on main', { result: { ...DONE_RESULT, evidence: { ...DONE_RESULT.evidence, commit: 'e'.repeat(40) } }, gitResult: (args: string[]) => (args.includes(`${'e'.repeat(40)}^{commit}`) ? { code: 128, stdout: '' } : undefined) }, []],
   ] as const) {
     const h = makeHarness({ fixture: 'stream-ok.jsonl', ...options });
     await dispatchAndWait(h, !('claimProjectId' in options));
     assert.deepEqual(h.auditCalls.filter((call) => call.kind === 'delivery').map((call) => (call.record as DeliveryRecord).healthStatus), expected, name);
-    assert.equal(h.events().some((event) => event.payload['stage'] === 'untested_delivery'), name === 'no test run seen' || name === 'the last test run failed', name);
+    assert.equal(h.events().some((event) => event.payload['stage'] === 'untested_delivery'), ['no test run seen', 'the last test run failed', 'BULLPEN-870: a background test run failed', 'BULLPEN-870: a background test run never ended'].includes(name), name);
   }
 });
 

@@ -127,7 +127,11 @@ Before a run's first attempt Bullpen reads main for commits that name the ticket
 as in effect, partly removed or removed, so the run checks them and does only what is left (BULLPEN-609). Bullpen
 records a delivery receipt only for a commit it can find on main (BULLPEN-614). When the project has a test command and
 Bullpen saw no full test run, or the last one it saw did not pass, no delivery is recorded and an `untested_delivery` warn
-event is logged (BULLPEN-710). The same rule holds for a pull request that merges after its run
+event is logged (BULLPEN-710). A test run sent to the background counts when it ends, by the exit status Claude Code reports
+for it; one that was stopped, never ended, or ran while a file in the checkout was edited does not count (BULLPEN-870). When
+the command hides the exit status (`npm test | tail`), Bullpen takes the result only from the run's own log, read after it
+ended. The full suite is recognised with a prefix such as `cd`, `CI=1`, `timeout` or `npm ci &&`, and with a commit after it;
+any other command around it, or an argument that picks tests, makes the run not a full one. The same rule holds for a pull request that merges after its run
 ended: the watch records the merge commit when it sees the merge, also when the deploy is still to run. The ticket holds no
 claim then, so that record carries no claim token, and a refusal by Workbench is a `workbench_audit` warn event
 (BULLPEN-614). A recorded delivery does not mean the delivered commit was tested: a run's output does not show which tree a pass
@@ -2996,7 +3000,8 @@ a finding in category `security`, or a newly proven lesson sends it to Kevin's r
   - Sample: up to 8 changed tests from main, spread over projects, with their diffs in the audit's own prompt (no extra
     model call). The auditor answers in `submit_findings.test_reviews`; a test it skips reads "not reviewed".
   - Suite time: the supervisor records a `suite_run` event for each finished test command in a run (time, result,
-    runner, whether other runs were active, failing test names). Only passing runs of the whole command on the same
+    runner, whether other runs were active, failing test names, and the commit checked out when it started, which does not
+    show edits not yet committed). Only passing runs of the whole command on the same
     runner and load are compared, with the 28 days before. Fewer than 3 earlier like runs: not compared. Events start
     with this release, so the first reports say missing.
   - Flaky rerun: the suite passed after a failure with no edit and no command other than plain reads in between.
