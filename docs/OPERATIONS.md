@@ -937,6 +937,17 @@ the release head, tickets it may not close, and an already live run whose last t
 BULLPEN-844: a finished security ticket (or one whose labels cannot be read) is never written done. It is blocked with
 the commit named, waiting for a second agent on the Mac to confirm and close it with `agent_close`. If main went live outside the release job, record its commits
 by hand (`POST /api/live-releases`), or the tickets parked on them stay blocked.
+BULLPEN-869: before the heartbeat starts a Ready ticket, or asks Kevin about starting it, it looks for finished work
+(`src/scheduler/finished-work.ts`). Tickets got back to Ready because Workbench returns a block for Leon after 24 hours, and because the
+close of a security ticket was refused before BULLPEN-844. A ticket named by a live release goes to the second check
+above, and only a named missing part returns it to Ready. If that check left it to Leon, it stays blocked with no end
+until someone moves it back. A security ticket that is live, or whose last run reported done but could not be written
+(any project), waits for the second agent on the Mac; Bullpen never closes it. A run does start when, since the work went live, the check named
+a missing part, Kevin or a reopen sent the ticket back, the release reviewer wants a fix, or a parked ticket was moved
+back to Ready; also when the last run said what is left or, for an ordinary ticket, its last test run failed. If
+the block cannot be written, the ticket is not started, an `error` event (stage `finished_work`) says why, and the next
+beat tries again. Starts by Kevin's tap or by Leon's dispatch do not pass this check.
+
 BULLPEN-201: a live release also takes up a shipped trusted ticket that is blocked (owner agent or Kevin) for one of the
 old per-ticket release reasons: the scope refusal (`This release bundles`, `BULLPEN_SELF_DEPLOY_ALSO`), a self-deploy
 that waited for Kevin's approval or was superseded, a Keg-busy refusal, or `stale_base`. So the tickets stuck before

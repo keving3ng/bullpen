@@ -24,6 +24,7 @@ import { byPriorityThenScore, REPO_BUSY_REASON, START_UNCHECKED_REASON, runCeili
 import type { CandidateVerdict, ReadyCandidate, ReadyCandidateDeps } from './auto-dispatch.js';
 import { areStartsPaused } from '../usage/live-limits.js';
 import { PACER_DENIALS } from '../usage/pacer.js';
+import { withoutFinishedWork } from './finished-work.js';
 import { recordP0Wait } from './p0-waits.js';
 import { canJoinNextWake, withPendingChanges } from './wake-batching.js';
 import type { JobRunner, JobRunResult } from './scheduler.js';
@@ -338,6 +339,12 @@ async function collectState(deps: HeartbeatDeps, now: Date, previous: StoredHear
     at: now.toISOString(),
   };
   return { collected, claims };
+}
+
+async function collectUnfinished(deps: HeartbeatDeps, now: Date, previous: StoredHeartbeat | undefined, skipped: Map<ProjectConfig, string>, only?: string[]): Promise<CollectedBeat> {
+  const { collected, claims } = await collectState(deps, now, previous, skipped, only);
+  const ready = await withoutFinishedWork(deps, collected.snapshot.ready);
+  return { collected: { ...collected, snapshot: { ...collected.snapshot, ready } }, claims };
 }
 
 function endedBadCursor(previous: StoredHeartbeat | undefined, now: Date): string {
@@ -961,7 +968,7 @@ async function beat(deps: HeartbeatDeps, options: HeartbeatOptions): Promise<Bea
   const previous = readStoredState(deps);
   const skipped = new Map<ProjectConfig, string>();
   const refusals = new Map<string, string>();
-  const { collected, claims } = await timed(deps, 'collect', () => collectState(deps, now, previous, skipped, options.only));
+  const { collected, claims } = await timed(deps, 'collect', () => collectUnfinished(deps, now, previous, skipped, options.only));
   const started = await timed(deps, 'start', () => autoStart(deps, collected, selectedProjects(deps, options.only), refusals));
   const p0Beat: P0Beat = { state: collected, skipped, startedTickets: new Set(started.map((run) => run.ticket)), refusals };
   await recordP0Waits(deps, selectedProjects(deps, options.only), p0Beat);

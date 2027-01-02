@@ -934,3 +934,13 @@ test('BULLPEN-714: a project whose tickets were not read is named with its reaso
     assert.equal((lastHeartbeat(w)['skippedProjects'] as Record<string, unknown>)['overpour'], reason);
   }
 });
+
+test('BULLPEN-869: a beat neither starts nor asks Kevin about a ticket whose work is already live, and the slot goes to the next one', async () => {
+  const w = world();
+  w.add('BULLPEN-1', 'bullpen', { priority: 1 });
+  w.add('BULLPEN-2', 'bullpen');
+  w.deps.workbench.getTicketState = async (id) => ({ ticket: await w.deps.workbench.getTicket(id), blocker: undefined });
+  w.db.prepare("INSERT INTO self_releases (id, started_at, head, tickets, anchor, state) VALUES ('live', ?, 'abc', '[\"BULLPEN-1\"]', 'BULLPEN-1', 'succeeded')").run(NOW.toISOString());
+  await w.beat();
+  assert.deepEqual([w.blocks.map((block) => block.id), w.asked(), tickets(w)], [['BULLPEN-1'], ['BULLPEN-2'], []]);
+});

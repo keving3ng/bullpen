@@ -326,6 +326,12 @@ function secondAgentPatch(reason: string, result: CoordinatorResult | undefined)
   return { status: 'blocked', blocker: secondAgentBlocker(reason, new Date()), ...kept };
 }
 
+export function secondAgentPatchOf(decision: Decision): Record<string, unknown> {
+  const wait = asSecondAgentWait(decision);
+  if (wait.kind !== 'blocked' || wait.secondAgent === undefined) throw new Error('only finished work can wait for a second agent');
+  return secondAgentPatch(wait.reason, wait.secondAgent.result);
+}
+
 function ticketPatchFor(decision: Decision): Record<string, unknown> | undefined {
   if (decision.kind === 'done') return { status: 'done', blocker: null, result: formatDoneResult(decision.result) };
   if (decision.kind === 'blocked' && decision.secondAgent !== undefined) return secondAgentPatch(decision.reason, decision.secondAgent.result);
