@@ -28,8 +28,12 @@ export function isKevinsBlocker(blocker: MarkedBlocker | undefined): boolean {
   return KEVIN_OWNERS.includes(blocker?.resolutionOwner ?? '') || carriesKevinsMarker(blocker);
 }
 
+export function isHeldByKevin({ ticket, blocker }: Pick<TicketState, 'ticket' | 'blocker'>): boolean {
+  return ticket.kevinHeld === true || carriesKevinsMarker(blocker);
+}
+
 export function isMarkedHeld({ ticket, blocker }: Pick<TicketState, 'ticket' | 'blocker'>): boolean {
-  return ticket.kevinHeld === true || carriesKevinsMarker(blocker) || hasHumanHold(ticket) || hasWorkbenchHoldLabel(ticket.labels);
+  return isHeldByKevin({ ticket, blocker }) || hasHumanHold(ticket) || hasWorkbenchHoldLabel(ticket.labels);
 }
 
 export type BlockerWriter = (blocker: Record<string, unknown>) => Promise<unknown>;

@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { openDatabase } from './store/db.js';
+import { KEVIN_ACTION } from './kevin-hold.js';
 import { Redactor } from './store/redact.js';
 import type { TicketState, WorkbenchClient } from './clients/workbench.js';
 import { applyDecisionToWorkbench } from './coordinator/finalize.js';
@@ -115,19 +116,21 @@ test('BULLPEN-193: a run that failed only because GitHub was down is retried onc
 
 test('BULLPEN-711: an outage retry that lifts a wait on Kevin says why, and one that names a step for him stays with him', async () => {
   const lifted = { withdrawn: 'The run failed only because GitHub was down, and it answers again.' };
-  const cases: Array<[string, Record<string, unknown>, Record<string, unknown>[]]> = [
+  const cases: Array<[string, Record<string, unknown>, Record<string, unknown>[], { kevinHeld?: true }?]> = [
     ['his, no step named', { owner: 'user', user_action: '' }, [{ status: 'ready', blocker: null, off_kevin_list: lifted }]],
     ['his, with a step', { owner: 'user', user_action: '1. Renew the key' }, []],
     ['an agent\'s', { owner: 'agent' }, [{ status: 'ready', blocker: null }]],
+    ['his, kept under the agent\'s name', { owner: 'agent', action: KEVIN_ACTION }, []],
+    ['held by him', { owner: 'agent' }, [], { kevinHeld: true }],
   ];
-  for (const [label, resolution, expected] of cases) {
+  for (const [label, resolution, expected, held] of cases) {
     const db = openDatabase(':memory:');
     const redactor = new Redactor();
     const updates: Record<string, unknown>[] = [];
     const reason = `Bullpen could not start the coordinator. ${outageReason('GitHub')}`;
     const state: TicketState = {
-      ticket: { id: 'POUR-7', projectId: 'pour', status: 'blocked', labels: [], version: 3 } as unknown as TicketState['ticket'],
-      blocker: { cause: 'access_environment', reason, resolutionOwner: String(resolution['owner']) },
+      ticket: { id: 'POUR-7', projectId: 'pour', status: 'blocked', labels: [], version: 3, ...held } as unknown as TicketState['ticket'],
+      blocker: { cause: 'access_environment', reason, resolutionOwner: String(resolution['owner']), resolutionAction: String(resolution['action'] ?? '') },
       rawBlocker: { cause: 'access_environment', reason, resolution },
     };
     recordOutageFailure(db, redactor, { project: 'overpour', ticket: 'POUR-7', runId: 'run-1', service: 'GitHub', failedAt: FAILED_AT });

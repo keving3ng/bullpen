@@ -1,4 +1,5 @@
 import type { TicketState } from './clients/workbench.js';
+import { isHeldByKevin, isKevinsBlocker } from './kevin-hold.js';
 import type { TurnOrigin } from './leon/turn-context.js';
 import type { Redactor } from './store/redact.js';
 import { WAITING_ON_KEVIN_STATUSES } from './workbench-contract.js';
@@ -6,7 +7,6 @@ import { WAITING_ON_KEVIN_STATUSES } from './workbench-contract.js';
 const BLOCKED_STATUS = 'blocked';
 const REVIEW_STATUS = 'review';
 const KEVIN_STEP_FIELDS: readonly string[] = ['user_action', 'options', 'kind', 'recommendation'];
-const KEVIN_OWNERS: readonly string[] = ['user', 'shared'];
 const MAX_ANSWER_CHARS = 4096;
 const MAX_WITHDRAWN_CHARS = 2000;
 
@@ -17,9 +17,10 @@ function safeText(redactor: TextRedactor, text: string, limit: number): string {
   return Array.from(redactor.redact(text)).slice(0, limit).join('');
 }
 
-export function isBlockedOnKevin(state: TicketState): boolean {
-  const owner = state.blocker?.resolutionOwner?.trim().toLowerCase() ?? '';
-  return state.ticket.status === BLOCKED_STATUS && KEVIN_OWNERS.includes(owner);
+function isBlockedOnKevin(state: TicketState): boolean {
+  if (state.ticket.status !== BLOCKED_STATUS) return false;
+  const resolutionOwner = state.blocker?.resolutionOwner?.trim().toLowerCase();
+  return isHeldByKevin(state) || isKevinsBlocker({ resolutionOwner });
 }
 
 export function kevinSaid(redactor: TextRedactor, messageId: number, words: string): OffKevinList {
@@ -58,7 +59,7 @@ function mayNameStepForKevin(state: TicketState): boolean {
 
 function mayNeedKevinsAnswer(state: TicketState): boolean {
   if (state.ticket.status === REVIEW_STATUS) return state.asksForReview === true;
-  return state.ticket.status === BLOCKED_STATUS && mayNameStepForKevin(state);
+  return state.ticket.status === BLOCKED_STATUS && (isHeldByKevin(state) || mayNameStepForKevin(state));
 }
 
 export function needsKevinFirst(state: TicketState): boolean {

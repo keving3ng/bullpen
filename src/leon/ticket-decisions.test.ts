@@ -19,6 +19,7 @@ import type { TurnOrigin } from './turn-context.js';
 import { recordWithdrawnButton } from '../messaging/withdrawn-buttons.js';
 import { placeHold } from '../holds.js';
 import { activeHold } from '../store/holds.js';
+import { KEVIN_ACTION } from '../kevin-hold.js';
 import { SECOND_AGENT_ACTION, SECOND_CHECK_ACTION } from '../second-agent.js';
 
 const PROJECTS: ProjectConfig[] = [
@@ -54,12 +55,14 @@ interface FakeOptions {
   failUpdate?: boolean;
   failComment?: boolean;
   description?: string;
+  kevinHeld?: true;
 }
 
 function ticketOf(id: string, options: FakeOptions): WorkbenchTicket {
   return {
     id, projectId: options.projectId ?? 'bullpen', title: 't', description: options.description ?? 'd', acceptance: 'Tests pass.', status: options.status ?? 'blocked',
     version: 7, labels: options.labels ?? [], priority: 1, createdBy: 'human',
+    ...(options.kevinHeld === undefined ? {} : { kevinHeld: options.kevinHeld }),
   };
 }
 
@@ -852,6 +855,21 @@ test('BULLPEN-711: an answer on a ticket the agent was to resolve sends no off_k
   await applyTicketAnswer(deps, KEVIN, answer);
   assert.equal(calls.updates.length, 1);
   assert.equal('off_kevin_list' in (calls.updates[0]?.[2] ?? {}), false);
+});
+
+test('BULLPEN-711: an answer on a stop or hold kept under the agent\'s name for Kevin still sends his words', async () => {
+  const agentBlocker = { cause: 'user_input', reason: BLOCKER_REASON, resolutionOwner: 'agent' };
+  const cases: Array<[string, Parameters<typeof setup>[0]]> = [
+    ['marked blocker', { blocker: { ...agentBlocker, resolutionAction: KEVIN_ACTION } }],
+    ['recorded hold', { blocker: agentBlocker, kevinHeld: true }],
+  ];
+  for (const [name, options] of cases) {
+    const { db, calls, deps } = setup(options);
+    const answer = answerFromTap(db, storeAsk(db), 1, NOW);
+    assert.ok(answer !== undefined, name);
+    await applyTicketAnswer(deps, { kind: 'kevin_telegram', messageId: 35, text: 'x', tapped: true }, answer);
+    assert.deepEqual(calls.updates.map((update) => update[2]['off_kevin_list']), [{ answer: { message_id: 35, words: 'Container' } }], name);
+  }
 });
 
 test('BULLPEN-711: a typed answer reaches off_kevin_list redacted and within Workbench\'s limit', async () => {

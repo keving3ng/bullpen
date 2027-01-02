@@ -14,6 +14,7 @@ import { runTriage } from './runner.js';
 import type { TriageRunDeps } from './runner.js';
 import { createWorkbenchClient } from '../clients/workbench.js';
 import { NO_CUTOVER } from '../creator-auth.js';
+import { TAP_ACTION } from '../kevin-hold.js';
 import { refuseUnapprovedExternalTicket } from './approval.js';
 import { enforceProvenance } from './provenance.js';
 import { startApprovedTicket } from './start-now.js';
@@ -322,12 +323,13 @@ test('BULLPEN-198: "Start now" starts the ticket in code only when the heartbeat
 });
 
 test('BULLPEN-711: a tap or typed yes on a question waiting on Kevin sends what he chose or typed, with that message id', async () => {
-  for (const [typed, words] of [[undefined, 'Start now'], ['yes POUR-4', 'yes POUR-4']] as const) {
+  const waits = [{ resolutionOwner: 'user' }, { resolutionOwner: 'agent', resolutionAction: TAP_ACTION }];
+  for (const waitsOn of waits) for (const [typed, words] of [[undefined, 'Start now'], ['yes POUR-4', 'yes POUR-4']] as const) {
     const { db, calls } = setup();
     const id = blockedEvent(db, 'POUR-4', PROVENANCE_QUESTION, PROVENANCE_OPTIONS, true);
-    const blocker = { cause: 'user_input', reason: PROVENANCE_QUESTION, resolutionOwner: 'user' };
+    const blocker = { cause: 'user_input', reason: PROVENANCE_QUESTION, ...waitsOn };
     await handleTriageTap({ db, redactor: new Redactor(), workbench: fakeWorkbench(calls, db, { blocker }) }, { eventId: id, optionIndex: 1, messageId: 88, ...(typed === undefined ? {} : { typed }) });
-    assert.deepEqual(calls.updates, [['POUR-4', 9, { ...READY_PATCH, off_kevin_list: { answer: { message_id: 88, words } } }]], words);
+    assert.deepEqual(calls.updates, [['POUR-4', 9, { ...READY_PATCH, off_kevin_list: { answer: { message_id: 88, words } } }]], `${words}, ${waitsOn.resolutionOwner}`);
   }
 });
 
