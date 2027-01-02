@@ -13,6 +13,7 @@ const SINGLE_START_REF = /^start-(?!list:).+-[0-9a-f]{64}$/;
 const TRIAGE_REF = /^triage:(\d+)$/;
 const DEPLOY_REF = /^selfdeploy:(.+)$/;
 const LIST_START_REF = /^start-list:/;
+const REOFFER_REF = /^start-reoffer:([^:]+):/;
 const ENDED_DEPLOY_STATES: readonly string[] = [SUCCEEDED, ...FAILED_STATES];
 
 function statusLabel(status: string): string {
@@ -37,9 +38,16 @@ async function listLabel(deps: StaleAskDeps, ref: string): Promise<string | unde
   return states.every((state) => NOT_AWAITING_START_STATUSES.includes(state.ticket.status)) ? 'Withdrawn: no ticket on this list still waits for a start' : undefined;
 }
 
+async function reofferLabel(deps: StaleAskDeps, ticket: string): Promise<string | undefined> {
+  const { status } = (await deps.ticketState(ticket)).ticket;
+  return NOT_AWAITING_START_STATUSES.includes(status) ? statusLabel(status) : undefined;
+}
+
 async function noticeLabel(deps: StaleAskDeps, ref: string): Promise<string | undefined> {
   if (LIST_START_REF.test(ref)) return listLabel(deps, ref);
   if (SINGLE_START_REF.test(ref)) return 'Withdrawn: tickets waiting for a typed start now come as one list';
+  const reoffer = REOFFER_REF.exec(ref);
+  if (reoffer !== null) return reofferLabel(deps, String(reoffer[1]));
   const deploy = DEPLOY_REF.exec(ref);
   if (deploy !== null) return deployLabel(deps, String(deploy[1]));
   const triage = TRIAGE_REF.exec(ref);

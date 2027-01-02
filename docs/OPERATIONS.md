@@ -4260,6 +4260,9 @@ through the queue (src/messaging/decision-queue.ts, tables `decision_queue` and 
   morning brief. The summary's count is edited in place all along.
 - Questions about the same ticket, with the same `decision` name (ask_kevin), or with nearly the same content words
   collapse into one item, the newest kept. A waiting ticket question whose ticket moved on is dropped unseen.
+- Every 5 minutes dead entries leave the queue (BULLPEN-570): a triage question whose ticket is no longer blocked, a
+  self-deploy that ended, a start list on which no ticket still waits, and a start offered again whose ticket started or
+  closed. An entry whose ticket cannot be read stays. Typed starts are one item for each project.
 - Second-agent check (BULLPEN-578, src/question-check.ts): before a question from Leon (`ask_kevin`,
   `ask_kevin_series`) or Tess is recorded or queued, a second model reads it and may send secretary work back to the
   agent that asked. It never answers or approves anything. Leon gets a "not sent" reply; Tess's recommendation is taken,

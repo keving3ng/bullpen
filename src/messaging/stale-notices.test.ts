@@ -1,8 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { TicketState, WorkbenchTicket } from '../clients/workbench.js';
-import { createTicketStartGate } from '../ticket-starts.js';
+import { createTicketStartGate, reofferStart } from '../ticket-starts.js';
 import type { TicketStartGateDeps } from '../ticket-starts.js';
+import { ADD_TO_QUEUE_OPTION, START_NOW_OPTION } from '../outside-answers.js';
 import { openDatabase } from '../store/db.js';
 import { appendEvent } from '../store/events.js';
 import { Redactor } from '../store/redact.js';
@@ -81,6 +82,19 @@ test('BULLPEN-570: a skipped or answered list is sent again after a day, not on 
     assert.deepEqual(listed(), [], state);
     await gateAt(25).askForTypedStarts('app', [first, second]);
     assert.deepEqual(listed(), ['APP-1', 'APP-2'], state);
+  }
+});
+
+test('BULLPEN-570: a start offered again leaves the queue once its ticket no longer waits for a start, and stays while it does', async () => {
+  const cases: [string, number][] = [['ready', 1], ['blocked', 1], ['needs_spec', 1], ['in_progress', 0], ['review', 0], ['waiting_for_results', 0], ['done', 0], ['cancelled', 0]];
+  for (const option of [START_NOW_OPTION, ADD_TO_QUEUE_OPTION]) {
+    for (const [status, left] of cases) {
+      const { db, redactor, notifier, run, waiting } = harness();
+      await reofferStart({ db, redactor, notify: (notice: Notice) => notifier.notify(notice) }, 'app', TICKET, option);
+      assert.equal(waiting(), 1, `${option} ${status}`);
+      await run(status);
+      assert.equal(waiting(), left, `${option} ${status}`);
+    }
   }
 });
 
